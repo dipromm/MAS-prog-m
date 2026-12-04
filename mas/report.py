@@ -1,0 +1,125 @@
+"""Textos de estado, presupuesto y registro (solo lectura): los usan /status, /budget y /log."""
+import csv
+import re
+from datetime import datetime
+from pathlib import Path
+
+from mas.state import State
+
+STEP_RE = re.compile(r"^F\d+-\d+[a-z]?$")
+ACTIVE = ("planning", "running", "review")
+LOG_LINES = 10
+
+
+def _phase(step_id):
+    return step_id.split("-")[0]
+
+
+def _phase_key(phase):
+    return int(phase[1:])
+
+
+def spent_today(ledger, now):
+    """Dólares del ledger con fecha de hoy (0 si no hay ledger)."""
+    ledger = Path(ledger)
+    if not ledger.is_file():
+        return 0.0
+    today, total = now.date().isoformat(), 0.0
+    with open(ledger, encoding="utf-8", newline="") as f:
+        for row in csv.DictReader(f):
+            if str(row.get("timestamp", "")).startswith(today):
+                try:
+                    total += float(row.get("cost_usd") or 0)
+                except ValueError:
+                    pass
+    return total
+
+
+def _paths(cfg, root):
+    root = Path(root)
+    paths = cfg.get("paths", {})
+    return root / paths.get("runs", "runs"), root / paths.get("ledger", "ledger.csv")
+
+
+def status_text(st, cfg, root, now=None):
+    """Fase, paso en curso, bloqueados y gasto de hoy."""
+    now = now or datetime.now()
+    runs, ledger = _paths(cfg, root)
+    steps = st.all()
+    if not steps:
+        return "Sin pasos en la base (`python -m mas sync` carga el timeline)."
+    lines = []
+    if (runs / "pause.flag").exists():
+        lines.append("El piloto está en pausa.")
+    pending = [s for s in steps if s.status != "done"]
+    if not pending:
+        lines.append("Todo hecho: no queda nada por ejecutar.")
+    else:
+        phase = _phase(pending[0].id)
+        in_phase = [s for s in steps if _phase(s.id) == phase]
+        done = sum(s.status == "done" for s in in_phase)
+        lines.append(f"Fase {phase}: {done}/{len(in_phase)} pasos hechos.")
+        active = [s for s in steps if s.status in ACTIVE]
+        if active:
+            s = active[0]
+            lines.append(f"Paso en curso: {s.id} ({s.status}, etapa {s.stage or '-'}, "
+                         f"intentos {s.attempts}, ${s.cost:.2f}).")
+        else:
+            lines.append("Ningún paso en curso.")
+        blocked = [s.id for s in steps if s.status in ("blocked", "failed")]
+        if blocked:
+            lines.append(f"Bloqueados: {', '.join(blocked)}.")
+    lines.append(f"Gasto de hoy: ${spent_today(ledger, now):.2f}.")
+    return "\n".join(lines)
+
+
+def budget_text(st, cfg, root, now=None):
+    """Gasto por fase y por paso en curso frente a los presupuestos, más hoy y total."""
+    now = now or datetime.now()
+    _, ledger = _paths(cfg, root)
+    budgets = cfg.get("budgets", {})
+    steps = st.all()
+    per_phase = {}
+    for s in steps:
+        per_phase[_phase(s.id)] = per_phase.get(_phase(s.id), 0.0) + s.cost
+    lines = []
+    for phase in sorted((p for p, c in per_phase.items() if c > 0), key=_phase_key):
+        cap = budgets.get("phase_usd")
+        lines.append(f"{phase}: ${per_phase[phase]:.2f}" + (f" de ${cap:.2f}" if cap else ""))
+    for s in steps:
+        if s.status in ACTIVE:
+            cap = budgets.get("step_usd")
+            lines.append(f"{s.id}: ${s.cost:.2f}" + (f" de ${cap:.2f}" if cap else "") + " (en curso)")
+    lines.append(f"Hoy: ${spent_today(ledger, now):.2f}")
+    lines.append(f"Total: ${sum(per_phase.values()):.2f}")
+    return "\n".join(lines)
+
+
+def log_text(runs, step_id, n=LOG_LINES):
+    """Últimas `n` líneas de runs/<paso>/log.md."""
+    if not STEP_RE.match(step_id or ""):
+        return f"Paso no válido: {step_id!r}. Uso: /log F3-6"
+    f = Path(runs) / step_id / "log.md"
+    if not f.is_file():
+        return f"No hay registro de {step_id} todavía."
+    lines = f.read_text(encoding="utf-8").strip().splitlines()[-n:]
+    return "\n".join([f"{step_id} · últimas {len(lines)} líneas:"] + lines)
+
+
+class Reader:
+    """Lectura del estado para el hilo de sondeo: abre su propia conexión en cada consulta
+    (una conexión de SQLite no se comparte entre hilos)."""
+
+    def __init__(self, db_path, cfg, root):
+        self.db_path, self.cfg, self.root = db_path, cfg, Path(root)
+
+    def status(self):
+        with State(self.db_path) as st:
+            return status_text(st, self.cfg, self.root)
+
+    def budget(self):
+        with State(self.db_path) as st:
+            return budget_text(st, self.cfg, self.root)
+
+    def log(self, step_id):
+        return log_text(_paths(self.cfg, self.root)[0], step_id)
