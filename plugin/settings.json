@@ -1,0 +1,43 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(cargo test:*)",
+      "Bash(cargo check:*)",
+      "Bash(cargo clippy:*)",
+      "Bash(cargo fmt:*)",
+      "Bash(cargo build:*)",
+      "Bash(python -m pytest:*)",
+      "Bash(pytest:*)",
+      "Bash(mas-test:*)",
+      "Bash(mas-check:*)",
+      "Bash(git status:*)",
+      "Bash(git diff:*)",
+      "Bash(git log:*)",
+      "Bash(git show:*)",
+      "Bash(git add:*)",
+      "Bash(ls:*)"
+    ],
+    "deny": [
+      "Bash(git push:*)",
+      "Bash(git merge:*)",
+      "Bash(git rebase:*)",
+      "Bash(git tag:*)",
+      "Bash(git reset --hard:*)",
+      "Bash(git clean:*)",
+      "Bash(git branch -D:*)",
+      "Bash(git * --force:*)",
+      "Read(**/.env)",
+      "Read(**/.env.*)",
+      "Edit(data/**)",
+      "Write(data/**)",
+      "Edit(IA_OWL/**)",
+      "Write(IA_OWL/**)",
+      "Edit(IA_JSON/**)",
+      "Write(IA_JSON/**)",
+      "Edit(mazos/bloomburrow_jsonld/**)",
+      "Write(mazos/bloomburrow_jsonld/**)",
+      "Edit(.github/**)",
+      "Write(.github/**)"
+    ]
+  }
+}

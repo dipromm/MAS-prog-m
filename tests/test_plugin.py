@@ -1,0 +1,89 @@
+"""Estructura del plugin: manifiesto, hooks.json, skills, roles y settings."""
+import json
+import re
+from pathlib import Path
+
+import pytest
+import yaml
+
+ROOT = Path(__file__).resolve().parent.parent
+PLUGIN = ROOT / "plugin"
+ROLES = ["planner", "implementer", "reviewer", "summarizer"]
+
+
+def test_manifest_names_plugin_mas():
+    m = json.loads((PLUGIN / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))
+    assert m["name"] == "mas"
+
+
+def test_hooks_json_wrapped_and_scripts_exist():
+    data = json.loads((PLUGIN / "hooks" / "hooks.json").read_text(encoding="utf-8"))
+    hooks = data["hooks"]
+    assert set(hooks) == {"PreToolUse", "PostToolUse", "Stop"}
+    cmds = [h["command"] for ev in hooks.values() for g in ev for h in g["hooks"]]
+    assert len(cmds) == 4
+    for c in cmds:
+        assert "${CLAUDE_PLUGIN_ROOT}" in c
+        rel = re.search(r"\$\{CLAUDE_PLUGIN_ROOT\}/(hooks/\w+\.py)", c).group(1)
+        assert (PLUGIN / rel).is_file()
+    pre = {g["matcher"]: g["hooks"][0]["command"] for g in hooks["PreToolUse"]}
+    assert "guard.py" in pre["Bash"]
+    assert any("protect.py" in c for m, c in pre.items() if "Edit" in m and "Write" in m)
+    assert "format.py" in hooks["PostToolUse"][0]["hooks"][0]["command"]
+    assert "stop_gate.py" in hooks["Stop"][0]["hooks"][0]["command"]
+
+
+def test_hooks_use_only_stdlib():
+    import ast
+    import sys
+    for f in (PLUGIN / "hooks").glob("*.py"):
+        for n in ast.walk(ast.parse(f.read_text(encoding="utf-8"))):
+            mods = ([a.name for a in n.names] if isinstance(n, ast.Import)
+                    else [n.module] if isinstance(n, ast.ImportFrom) else [])
+            for m in mods:
+                assert m.split(".")[0] in sys.stdlib_module_names, (f.name, m)
+
+
+@pytest.mark.parametrize("skill", ["step-protocol", "review-checklist"])
+def test_skill_has_frontmatter_and_is_short(skill):
+    text = (PLUGIN / "skills" / skill / "SKILL.md").read_text(encoding="utf-8")
+    assert text.startswith("---\n")
+    fm = yaml.safe_load(text.split("---")[1])
+    assert fm["name"] == skill and len(fm["description"]) > 20
+    assert len(text.splitlines()) <= 50
+
+
+@pytest.mark.parametrize("role", ROLES)
+def test_role_prompt_under_60_lines(role):
+    text = (PLUGIN / "roles" / f"{role}.md").read_text(encoding="utf-8")
+    assert 10 < len(text.splitlines()) < 60
+
+
+def test_role_output_formats():
+    r = lambda n: (PLUGIN / "roles" / f"{n}.md").read_text(encoding="utf-8")  # noqa: E731
+    p = r("planner")
+    assert "runs/<paso>/plan.md" in p and "runs/<paso>/questions.md" in p
+    assert all(x in p for x in ("A:", "B:", "C:"))
+    v = r("reviewer")
+    assert "runs/<paso>/review.json" in v
+    for k in ('"approved"', '"issues"', '"severity"', '"file"', '"message"'):
+        assert k in v
+    assert "10 líneas" in r("summarizer")
+    assert "questions.md" in r("implementer")
+
+
+def test_settings_is_valid_and_denies_the_dangerous():
+    s = json.loads((PLUGIN / "settings.json").read_text(encoding="utf-8"))
+    deny = s["permissions"]["deny"]
+    for d in ("Bash(git push:*)", "Bash(git reset --hard:*)", "Bash(git merge:*)"):
+        assert d in deny
+    assert any(".env" in d for d in deny)
+    assert any("data" in d for d in deny)
+    assert "hooks" not in s  # los hooks viven en hooks/hooks.json: no duplicar
+    assert "Bash(cargo test:*)" in s["permissions"]["allow"]
+
+
+def test_roles_that_write_files_can_write():
+    cfg = yaml.safe_load((ROOT / "config.yaml").read_text(encoding="utf-8"))
+    for role in ("planner", "reviewer", "implementer"):
+        assert "Write" in cfg["tools"][role], role

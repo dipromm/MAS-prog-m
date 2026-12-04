@@ -25,7 +25,7 @@ runner:
   limit_fallback_s: 1800    # espera si no se puede leer la hora de reinicio
   max_limit_waits: 5        # esperas seguidas antes de rendirse
 tools:                      # --allowedTools por rol
-  planner: [Read, Glob, Grep]
+  planner: [Read, Glob, Grep, Write]   # Write: solo runs/<paso>/ (plan.md, questions.md)
   implementer: [Read, Glob, Grep, Edit, Write, Bash]
-  reviewer: [Read, Glob, Grep, "Bash(git diff:*)", "Bash(git log:*)", "Bash(git show:*)"]
+  reviewer: [Read, Glob, Grep, Write, "Bash(git diff:*)", "Bash(git log:*)", "Bash(git show:*)"]
   summarizer: [Read]
