@@ -15,7 +15,7 @@ from mas import timeline
 from mas.gates import Gate
 from mas.channel import Channel
 from mas.gitops import GitOps
-from mas.loop import Loop, build_card
+from mas.loop import Loop, build_card, run_with_idle
 from mas.runner import Runner
 from mas.state import State
 
@@ -80,6 +80,12 @@ class ScriptChannel(Channel):
         self.notes, self.asked, self.approvals, self.manual_calls = [], [], [], []
         self.answers, self.approve_with, self.manual_with = [], [True], [True]
         self.on_manual = None
+        self.pumps, self.on_pump = 0, None
+
+    def pump(self):
+        self.pumps += 1
+        if self.on_pump:
+            self.on_pump(self.pumps)
 
     def notify(self, text):
         self.notes.append(text)
@@ -165,7 +171,9 @@ def world(tmp_path, monkeypatch, request):
         parsed = timeline.parse(timeline_text(steps))
         timeline.sync_state(w.state, parsed)
         ops = GitOps(target, run=w.gh, sleep=w.sleeps.append, poll_s=1, appear_timeout_s=2)
-        return Loop(cfg, root, parsed, w.classes, w.state, runner or make_runner(), ops, w.channel)
+        lp = Loop(cfg, root, parsed, w.classes, w.state, runner or make_runner(), ops, w.channel)
+        w.channel.attach(lp)
+        return lp
 
     def calls():
         log = tmp_path / "log.jsonl"
@@ -640,3 +648,190 @@ def test_dirty_repo_at_step_start_blocks(world):
     (world.target / "sucio.txt").write_text("x\n", encoding="utf-8")
     assert world.loop(THREE[:1]).run() == "blocked"
     assert world.roles() == [] and any("sin commit" in n for n in world.channel.notes)
+
+
+# ---------- M7: control desde el canal, registro del paso, texto libre ----------
+
+def test_channel_is_pumped_between_stages(world):
+    assert world.loop(THREE[:1]).run() == "done"
+    assert world.channel.pumps >= 8
+
+
+def test_pump_can_pause_the_run_between_stages_and_resume_continues(world):
+    loop = world.loop()
+    world.channel.on_pump = lambda n: loop.request_pause() if n == 3 else None
+    assert loop.run() == "paused"
+    assert (world.root / "runs" / "pause.flag").exists() and world.roles() == []
+    loop.request_resume()
+    world.channel.on_pump = None
+    assert loop.run() == "done"
+    assert world.roles() == ["planner", "implementer", "reviewer"] * 3
+
+
+def test_request_pause_and_resume_toggle_the_flag(world):
+    loop = world.loop(THREE[:1])
+    assert "pausa" in loop.request_pause().lower() and loop.paused()
+    assert "quitada" in loop.request_resume().lower() and not loop.paused()
+
+
+def test_skip_marks_the_step_done_and_dependents_can_run(world):
+    loop = world.loop()
+    assert "F1-1" in loop.skip("F1-1")
+    assert world.state.get("F1-1").status == "done" and loop.step_status("F1-1") == "done"
+    assert loop.run() == "done"
+    assert "F1-1" not in {c["env"]["MAS_STEP"] for c in world.calls()}
+
+
+def test_skip_unknown_and_already_done(world):
+    loop = world.loop()
+    assert "no existe" in loop.skip("F9-9")
+    loop.skip("F1-1")
+    assert "ya estaba hecho" in loop.skip("F1-1")
+
+
+def test_retry_requeues_blocked_and_failed_steps_keeping_stage_and_cost(world):
+    loop = world.loop()
+    world.state.set_status("F1-1", "blocked")
+    world.state.set_status("F1-2", "failed")
+    world.state.set_stage("F1-1", "implement")
+    world.state.add_attempt("F1-1")
+    world.state.add_cost("F1-1", 1.5)
+    assert "2 pasos" in loop.retry()
+    a = world.state.get("F1-1")
+    assert (a.status, a.attempts, a.stage, a.cost) == ("pending", 0, "implement", 1.5)
+    assert world.state.get("F1-2").status == "pending"
+    assert "no hay pasos bloqueados" in loop.retry().lower()
+
+
+def test_retry_one_step(world):
+    loop = world.loop()
+    world.state.set_status("F1-1", "blocked")
+    world.state.set_status("F1-2", "blocked")
+    assert "F1-2" in loop.retry("F1-2")
+    assert world.state.get("F1-1").status == "blocked" and world.state.get("F1-2").status == "pending"
+    assert "no está bloqueado" in loop.retry("F1-3")
+    assert "no existe" in loop.retry("F9-9")
+
+
+def test_run_with_idle_waits_for_the_user_and_continues(world):
+    world.scenario(planner=[{"actions": [write_action("{runs}/plan.md", PLAN_NO_CHECK)]}])
+    loop = world.loop(THREE[:1])
+    seen = []
+
+    def idle(outcome):
+        seen.append(outcome)
+        world.scenario(planner=[PLANNER_OK])  # el usuario lo arregla y manda /retry
+        loop.retry()
+        return len(seen) == 1
+    world.channel.idle = idle
+    assert run_with_idle(loop, world.channel) == "done"
+    assert seen == ["blocked"]
+
+
+def test_run_with_idle_stops_when_the_channel_does_not_wait(world):
+    world.scenario(planner=[{"actions": [write_action("{runs}/plan.md", PLAN_NO_CHECK)]}])
+    world.channel.idle = lambda outcome: False
+    assert run_with_idle(world.loop(THREE[:1]), world.channel) == "blocked"
+    assert world.roles() == ["planner"] * 3
+
+
+def test_step_log_records_stages_and_failures(world):
+    world.scenario(implementer=[{"mode": "ok", "subtype": "error_max_turns"}, IMPL_OK])
+    assert world.loop(THREE[:1]).run() == "done"
+    text = (world.root / "runs" / "F1-1" / "log.md").read_text(encoding="utf-8")
+    for stage in ("plan", "implement", "gates", "commit", "review", "ci", "finish"):
+        assert f"etapa {stage}" in text
+    assert "intento fallido" in text and "error_max_turns" in text and "hecho" in text.splitlines()[-1]
+
+
+def test_step_log_records_the_block_and_review(world):
+    world.scenario(reviewer=[review_no("arregla esto"), REVIEW_OK],
+                   planner=[{"actions": [write_action("{runs}/plan.md", PLAN_NO_CHECK)]}])
+    assert world.loop(THREE[:1]).run() == "blocked"
+    text = (world.root / "runs" / "F1-1" / "log.md").read_text(encoding="utf-8")
+    assert "bloqueado" in text
+
+
+def test_review_is_logged(world):
+    world.scenario(reviewer=[review_no("arregla esto"), REVIEW_OK])
+    assert world.loop(THREE[:1]).run() == "done"
+    text = (world.root / "runs" / "F1-1" / "log.md").read_text(encoding="utf-8")
+    assert "revisor: cambios 1" in text and "revisor: aprobado" in text
+
+
+def test_free_text_answer_is_passed_verbatim_to_the_next_attempt(world):
+    q = "¿Qué hago con X?" + chr(10) + "A: uno" + chr(10) + "C: lo decido yo, pausa" + chr(10)
+    world.scenario(planner=[{"actions": [write_action("{runs}/questions.md", q)]}, PLANNER_OK])
+    world.channel.answers = ["Prefiere la de menos colores"]
+    assert world.loop(THREE[:1]).run() == "done"
+    second = world.calls()[1]["stdin"]
+    assert "Prefiere la de menos colores" in second and "texto libre" in second
+
+
+# ---------- M7: el bucle real con el canal de Telegram (servidor falso) ----------
+
+@pytest.fixture
+def tgworld(world):
+    from fake_telegram import CHAT, TOKEN, FakeTelegram
+    from mas import telegram as tg
+
+    class Reader:
+        def status(self):
+            return "ESTADO"
+
+        budget = log = lambda self, *a: "x"
+
+    fake = FakeTelegram().start()
+    script = []
+    api = tg.Api(TOKEN, base=fake.url, sleep=lambda s: None)
+    inbox = tg.Inbox(world.tmp / "state.db")
+    poller = tg.Poller(api, inbox, CHAT, Reader(), long_poll_s=0)
+    poller.poll_once()
+    chan = tg.TelegramChannel(api, inbox, CHAT, poller=poller, poll_interval_s=1,
+                              sleep=lambda s: script.pop(0)() if script else None)
+    world.channel = chan
+    world.fake, world.poller, world.script = fake, poller, script
+    yield world
+    fake.stop()
+
+
+def test_question_and_pr_notice_go_through_telegram(tgworld):
+    w = tgworld
+    q = "¿Qué hago con X?" + chr(10) + "A: uno" + chr(10) + "B: dos" + chr(10) + "C: lo decido yo, pausa" + chr(10)
+    w.scenario(planner=[{"actions": [write_action("{runs}/questions.md", q)]}, PLANNER_OK])
+
+    def press_b():
+        sent = w.fake.calls("sendMessage")[-1]
+        w.fake.add_callback(sent["reply_markup"]["inline_keyboard"][1][0]["callback_data"])
+        w.poller.poll_once()
+    w.script.append(press_b)
+    assert w.loop(THREE[:1]).run() == "done"
+    texts = w.fake.sent_texts()
+    assert any("¿Qué hago con X?" in t and "F1-1" in t for t in texts)
+    assert any("Fase F1 terminada" in t and "PR" in t for t in texts)
+    assert "dos" in w.calls()[1]["stdin"]  # la respuesta del botón llega al planificador
+
+
+def test_pause_command_from_the_phone_stops_the_run_between_stages(tgworld):
+    w = tgworld
+    loop = w.loop()
+    w.fake.add_message("/pause")
+    w.poller.poll_once()  # el hilo de sondeo ya dejó la orden en SQLite
+    assert loop.run() == "paused"
+    assert w.roles() == [] and (w.root / "runs" / "pause.flag").exists()
+    assert any("Pausa activada" in t for t in w.fake.sent_texts())
+    w.fake.add_message("/resume")
+    w.poller.poll_once()
+    assert loop.run() == "done"
+    assert any("Pausa quitada" in t for t in w.fake.sent_texts())
+
+
+def test_manual_step_is_marked_done_with_skip_from_the_phone(tgworld):
+    w = tgworld
+    steps = [("F1-1", "A mano", "Ninguna"), ("F1-2", "Depende", "F1-1")]
+    w.classes = {"F1-1": "manual"}
+    w.script.append(lambda: (w.fake.add_message("/skip F1-1"), w.poller.poll_once()))
+    assert w.loop(steps).run() == "done"
+    assert w.state.get("F1-1").status == "done"
+    texts = " ".join(w.fake.sent_texts())
+    assert "Paso manual F1-1" in texts and "saltado" in texts

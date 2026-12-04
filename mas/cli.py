@@ -1,19 +1,24 @@
-"""CLI del orquestador: sync | next | status | run | step | pause | resume."""
+"""CLI del orquestador: sync | next | status | run | step | pause | resume | telegram-setup | telegram-listen."""
 import argparse
+import os
 import sys
 from pathlib import Path
 
 import yaml
 
-from mas import policy, ref, timeline
+from mas import policy, ref, report, telegram, timeline
 from mas.channel import ConsoleChannel
 from mas.gitops import GitOps
-from mas.loop import DONE, Loop
+from mas.loop import DONE, Loop, run_with_idle
 from mas.runner import Runner
 from mas.state import State
 
 ROOT = Path(__file__).resolve().parent.parent
 NOT_RUNNABLE = ("failed", "blocked")
+
+
+class ConfigError(Exception):
+    pass
 
 
 def load_config(path=None):
@@ -140,27 +145,84 @@ def build_loop(args, st, channel):
                  appear_timeout_s=ci.get("appear_timeout_s", 120))
     runner = Runner(cfg, ROOT, on_wait=lambda role, wake: channel.notify(
         f"Límite de uso alcanzado: {role} espera hasta las {wake:%H:%M}."))
-    return Loop(cfg, ROOT, steps, classes, st, runner, ops, channel)
+    loop = Loop(cfg, ROOT, steps, classes, st, runner, ops, channel)
+    channel.attach(loop)
+    return loop
+
+
+def build_channel(args):
+    """Canal con el usuario según `channel:` de config.yaml: console (por defecto) o telegram."""
+    kind = args.cfg.get("channel", "console")
+    if kind == "console":
+        return ConsoleChannel()
+    if kind == "telegram":
+        return telegram.TelegramChannel.from_config(
+            args.cfg, ROOT, args.db, reader=report.Reader(args.db, args.cfg, ROOT))
+    raise ConfigError(f"canal desconocido en config.yaml: {kind!r} (usa console o telegram)")
 
 
 def cmd_run(args):
-    with State(args.db) as st:
-        outcome = build_loop(args, st, ConsoleChannel()).run(only_phase=args.phase)
+    channel = build_channel(args)
+    try:
+        channel.start()
+        with State(args.db) as st:
+            loop = build_loop(args, st, channel)
+            outcome = run_with_idle(loop, channel, only_phase=args.phase)
+    finally:
+        channel.close()
     print(f"Resultado: {outcome}")
     return 0 if outcome == DONE else 1
 
 
 def cmd_step(args):
-    with State(args.db) as st:
-        loop = build_loop(args, st, ConsoleChannel())
-        if args.id not in loop.by_id:
-            raise timeline.TimelineError(f"el paso {args.id} no existe en el timeline")
-        try:
-            outcome = loop.run_step(args.id)
-        except ValueError as e:
-            raise timeline.TimelineError(str(e)) from None
+    channel = build_channel(args)
+    try:
+        channel.start()
+        with State(args.db) as st:
+            loop = build_loop(args, st, channel)
+            if args.id not in loop.by_id:
+                raise timeline.TimelineError(f"el paso {args.id} no existe en el timeline")
+            try:
+                outcome = loop.run_step(args.id)
+            except ValueError as e:
+                raise timeline.TimelineError(str(e)) from None
+    finally:
+        channel.close()
     print(f"Resultado: {outcome}")
     return 0 if outcome == DONE else 1
+
+
+def cmd_telegram_listen(args):
+    """Escucha en Telegram sin ejecutar pasos: sirve para comprobar que `/status` responde."""
+    if args.cfg.get("channel", "console") != "telegram":
+        raise ConfigError("telegram-listen necesita `channel: telegram` en config.yaml")
+    channel = build_channel(args)
+    try:
+        channel.start()
+        with State(args.db) as st:
+            build_loop(args, st, channel)  # enlaza /pause, /skip... con el estado; no ejecuta nada
+            channel.notify("Piloto escuchando. Prueba /status. Ctrl+C en el PC para salir.")
+            print("Escuchando en Telegram (Ctrl+C para salir)...")
+            try:
+                channel.listen()
+            except KeyboardInterrupt:
+                print("Parado.")
+    finally:
+        channel.close()
+    return 0
+
+
+def cmd_telegram_setup(args):
+    """Lee getUpdates, muestra el chat ID del último mensaje y lo guarda en .env."""
+    env_file = ROOT / args.cfg.get("paths", {}).get("env", ".env")
+    token = os.environ.get("TELEGRAM_BOT_TOKEN") or telegram.load_env(env_file).get("TELEGRAM_BOT_TOKEN")
+    if not token:
+        raise telegram.TelegramError(f"Falta TELEGRAM_BOT_TOKEN en {env_file}: crea el bot con "
+                                     "@BotFather y pon el token ahí.")
+    api = telegram.Api(token, base=args.cfg.get("telegram", {}).get("api_base", telegram.DEFAULT_BASE))
+    telegram.setup_chat_id(api, env_file)
+    print("Listo. Con channel: telegram en config.yaml, `python -m mas run` te escribe por ahí.")
+    return 0
 
 
 def build_parser():
@@ -182,6 +244,10 @@ def build_parser():
     step = sub.add_parser("step", help="ejecuta un solo paso (sus dependencias deben estar hechas)")
     step.add_argument("id")
     step.set_defaults(fn=cmd_step)
+    sub.add_parser("telegram-listen", help="escucha en Telegram sin ejecutar pasos (prueba de /status)"
+                   ).set_defaults(fn=cmd_telegram_listen)
+    sub.add_parser("telegram-setup", help="guarda en .env el chat ID del último mensaje al bot"
+                   ).set_defaults(fn=cmd_telegram_setup)
     sub.add_parser("pause", help="el piloto para al terminar la etapa en curso").set_defaults(fn=cmd_pause)
     sub.add_parser("resume", help="quita la pausa y reencola los pasos bloqueados"
                    ).set_defaults(fn=cmd_resume)
@@ -205,6 +271,7 @@ def main(argv=None):
     finish_args(args)
     try:
         return args.fn(args)
-    except (timeline.TimelineError, policy.PolicyError, FileNotFoundError) as e:
+    except (timeline.TimelineError, policy.PolicyError, FileNotFoundError, ConfigError,
+            telegram.TelegramError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 2

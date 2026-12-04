@@ -22,6 +22,22 @@ class Channel:
         """Espera a que el usuario marque hecho un paso manual. False si no puede esperar más."""
         raise NotImplementedError
 
+    def attach(self, controller):
+        """Recibe el bucle (request_pause, request_resume, skip, retry, step_status) para las órdenes."""
+
+    def pump(self):
+        """El bucle lo llama entre etapas: aquí se aplican las órdenes recibidas (/pause...)."""
+
+    def idle(self, outcome):
+        """El bucle se ha parado. True si hay que volver a intentarlo tras esperar órdenes; False para salir."""
+        return False
+
+    def start(self):
+        """Arranca lo que haga falta en segundo plano (sondeo de Telegram)."""
+
+    def close(self):
+        """Para lo que `start` arrancó."""
+
 
 class ConsoleChannel(Channel):
     def __init__(self, input_fn=input, print_fn=print):

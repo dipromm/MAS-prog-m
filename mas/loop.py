@@ -16,6 +16,7 @@ usuario lo fusione; el piloto nunca hace merge a main.
 """
 import json
 import re
+from datetime import datetime
 from pathlib import Path
 
 from mas import gates, policy, timeline
@@ -103,8 +104,17 @@ class Loop:
     def _status(self, step_id):
         return self.state.get(step_id).status
 
+    def _note(self, step, text):
+        """Una línea en runs/<paso>/log.md: lo que lee /log desde el móvil."""
+        d = self.runs_dir(step)
+        d.mkdir(parents=True, exist_ok=True)
+        line = " ".join(str(text).split())[:300]
+        with open(d / "log.md", "a", encoding="utf-8", newline="\n") as f:
+            f.write(f"{datetime.now():%Y-%m-%d %H:%M} {line}\n")
+
     def _block(self, step, reason):
         """Para el paso (queda `blocked` en la etapa en que estaba), avisa y corta el bucle."""
+        self._note(step, f"bloqueado: {reason}")
         self.state.set_status(step.id, "blocked")
         self.channel.notify(f"{step.id} · {step.title}: bloqueado. {reason}")
         raise _Stop(BLOCKED)
@@ -112,6 +122,7 @@ class Loop:
     def _fail(self, step, stage, reason, feedback_file="feedback.md"):
         """Intento fallido: lo cuenta, deja el motivo para el siguiente y vuelve a `stage`."""
         attempts = self.state.add_attempt(step.id)
+        self._note(step, f"intento fallido {attempts}/{self.max_attempts} en {stage}: {reason}")
         if attempts >= self.max_attempts:
             self._block(step, f"{reason} (agotados {attempts} intentos)")
         (self.runs_dir(step) / feedback_file).write_text(reason + "\n", encoding="utf-8", newline="\n")
@@ -157,9 +168,12 @@ class Loop:
         (d / "questions.md").replace(d / "questions.answered.md")
         if answer is None or answer.upper() == "C":
             self._block(step, f"pausado a petición tuya ({stage_hint}): {question}")
-        chosen = dict(options).get(answer.upper(), answer)
+        letters = dict(options)
+        reply = (f"{answer.upper()}: {letters[answer.upper()]}" if answer.upper() in letters
+                 else f"(texto libre) {answer}")
+        self._note(step, f"respuesta del usuario: {reply}")
         with open(d / "answer.md", "a", encoding="utf-8", newline="\n") as f:
-            f.write(f"Pregunta: {question}\nRespuesta: {answer.upper()}: {chosen}\n\n")
+            f.write(f"Pregunta: {question}\nRespuesta: {reply}\n\n")
 
     def _ensure_branch(self, step):
         branch = step_branch(step.id)
@@ -169,6 +183,49 @@ class Loop:
             self._block(step, "el repo tiene cambios sin commit y hay que cambiar de rama")
         self.ops.start_phase(step.phase)
         self.ops.start_step(step.id, step.phase)
+
+    # ---------- control (lo usa el canal: /pause, /resume, /skip, /retry) ----------
+
+    def request_pause(self):
+        self.pause_flag.parent.mkdir(parents=True, exist_ok=True)
+        self.pause_flag.write_text("", encoding="utf-8")
+        return "Pausa activada: el piloto para al terminar la etapa en curso."
+
+    def request_resume(self):
+        self.pause_flag.unlink(missing_ok=True)
+        return "Pausa quitada: el piloto sigue."
+
+    def step_status(self, step_id):
+        return self._status(step_id) if step_id in self.by_id else None
+
+    def skip(self, step_id):
+        """Da el paso por hecho sin ejecutarlo (los que dependen de él podrán empezar)."""
+        if step_id not in self.by_id:
+            return f"El paso {step_id} no existe."
+        if self._status(step_id) == "done":
+            return f"{step_id} ya estaba hecho."
+        self.state.set_status(step_id, "done")
+        self.state.set_stage(step_id, "")
+        self._note(self.by_id[step_id], "saltado por el usuario")
+        return f"{step_id} saltado: marcado como hecho."
+
+    def retry(self, step_id=None):
+        """Devuelve a la cola los pasos bloqueados o fallidos (conservan etapa y coste)."""
+        if step_id is not None:
+            if step_id not in self.by_id:
+                return f"El paso {step_id} no existe."
+            if self._status(step_id) not in ("blocked", "failed"):
+                return f"{step_id} no está bloqueado."
+            ids = [step_id]
+        else:
+            ids = [s.id for s in self.steps if self._status(s.id) in ("blocked", "failed")]
+            if not ids:
+                return "No hay pasos bloqueados."
+        for i in ids:
+            self.state.set_status(i, "pending")
+            self.state.reset_counters(i)
+        plural = "s" if len(ids) != 1 else ""
+        return f"{len(ids)} paso{plural} reencolado{plural}: " + ", ".join(ids) + "."
 
     # ---------- un paso ----------
 
@@ -186,14 +243,19 @@ class Loop:
             self._ensure_branch(step)
             stage = self.state.get(step_id).stage or "prepare"
             while True:
+                self.channel.pump()  # órdenes del móvil (/pause, /skip...) entre etapas
                 if self.paused():
                     return PAUSED
+                if self._status(step_id) == "done":  # /skip lo dio por hecho
+                    return DONE
                 self.state.set_stage(step_id, stage)
                 self.state.set_status(step_id, STATUS_OF[stage])
+                self._note(step, f"etapa {stage}")
                 stage = getattr(self, f"_stage_{stage}")(step)
                 if stage == DONE:
                     self.state.set_status(step_id, "done")
                     self.state.set_stage(step_id, "")
+                    self._note(step, "hecho")
                     return DONE
         except _Stop as stop:
             return stop.outcome
@@ -314,12 +376,15 @@ class Loop:
         except ValueError as e:
             return self._fail(step, "review", str(e))
         if approved:
+            self._note(step, "revisor: aprobado")
             return "ci"
         lines = [f"- [{i.get('severity', '?')}] {i.get('file') or '(general)'}: {i.get('message', '')}"
                  for i in issues]
         (d / "feedback.md").write_text("El revisor pide cambios:\n" + "\n".join(lines) + "\n",
                                        encoding="utf-8", newline="\n")
-        if self.state.add_fix(step.id) <= self.max_fixes:
+        fixes = self.state.add_fix(step.id)
+        self._note(step, f"revisor: cambios {fixes}: " + "; ".join(lines))
+        if fixes <= self.max_fixes:
             return "implement"
         options = [("A", "otra ronda de correcciones"), ("B", "aprobar tal cual"),
                    ("C", "lo decido yo, pausa")]
@@ -392,6 +457,7 @@ class Loop:
         if not row and all(self._status(s.id) == "done" for s in steps):
             return DONE  # hecha desde el timeline: no hay nada que fusionar
         while True:
+            self.channel.pump()
             if self.paused():
                 return PAUSED
             runnable = self._runnable(steps)
@@ -459,3 +525,14 @@ class Loop:
         except GitOpsError as e:
             self.channel.notify(f"Fase {phase}: error de git: {e}")
             return BLOCKED
+
+
+def run_with_idle(loop, channel, only_phase=None):
+    """`loop.run` y, si se para (bloqueado o en pausa), espera órdenes del usuario por el canal.
+
+    `channel.idle(resultado)` devuelve True cuando llegó /resume, /retry o /skip; con False
+    (consola) no espera y se devuelve el resultado."""
+    while True:
+        outcome = loop.run(only_phase=only_phase)
+        if outcome == DONE or not channel.idle(outcome):
+            return outcome

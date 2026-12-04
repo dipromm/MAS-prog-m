@@ -161,3 +161,159 @@ def test_run_with_unmet_dependencies_is_an_error(tmp_path, capsys):
     assert main(["--config", str(cfg), "--plan", str(ROOT / "plan"), "--out", str(tmp_path / "out"),
                  "step", "F1-2"]) == 2
     assert "F1-1" in capsys.readouterr().err
+
+
+# ---------- M7: canal (console o telegram) y telegram-setup ----------
+
+import threading  # noqa: E402
+from datetime import datetime  # noqa: E402
+
+import pytest  # noqa: E402
+
+from fake_telegram import CHAT, TOKEN, FakeTelegram  # noqa: E402
+from mas import telegram as tg  # noqa: E402
+
+
+@pytest.fixture
+def fake():
+    f = FakeTelegram().start()
+    yield f
+    f.stop()
+
+
+def tg_cfg(tmp_path, fake, channel="telegram", env_text=None):
+    env = tmp_path / ".env"
+    env.write_text(f"TELEGRAM_BOT_TOKEN={TOKEN}\n" if env_text is None else env_text, encoding="utf-8")
+    f = cfg_file(tmp_path, channel=channel, telegram={"api_base": fake.url, "poll_interval_s": 1, "long_poll_s": 0})
+    data = yaml.safe_load(f.read_text(encoding="utf-8"))
+    data["paths"]["env"] = str(env)
+    f.write_text(yaml.safe_dump(data), encoding="utf-8")
+    return f, env
+
+
+def test_telegram_setup_saves_the_chat_id_and_never_prints_the_token(tmp_path, fake, capsys, monkeypatch):
+    monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
+    cfg, env = tg_cfg(tmp_path, fake)
+    fake.add_message("hola", chat=777)
+    assert main(["--config", str(cfg), "telegram-setup"]) == 0
+    out = capsys.readouterr()
+    assert "777" in out.out and TOKEN not in out.out + out.err
+    assert tg.load_env(env) == {"TELEGRAM_BOT_TOKEN": TOKEN, "TELEGRAM_CHAT_ID": "777"}
+
+
+def test_telegram_setup_without_token_explains(tmp_path, fake, capsys, monkeypatch):
+    monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
+    cfg, _ = tg_cfg(tmp_path, fake, env_text="")
+    assert main(["--config", str(cfg), "telegram-setup"]) == 2
+    assert "TELEGRAM_BOT_TOKEN" in capsys.readouterr().err
+
+
+def test_telegram_setup_without_messages_fails_with_instructions(tmp_path, fake, capsys, monkeypatch):
+    monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
+    cfg, env = tg_cfg(tmp_path, fake)
+    assert main(["--config", str(cfg), "telegram-setup"]) == 2
+    out = capsys.readouterr()
+    assert "mensaje" in out.err and "@mas_test_bot" in out.out and TOKEN not in out.out + out.err
+    assert "TELEGRAM_CHAT_ID" not in tg.load_env(env)
+
+
+def test_telegram_setup_api_error_is_reported_without_token(tmp_path, fake, capsys, monkeypatch):
+    monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
+    cfg, env = tg_cfg(tmp_path, fake, env_text="TELEGRAM_BOT_TOKEN=999:MAL-TOKEN-xyz\n")
+    assert main(["--config", str(cfg), "telegram-setup"]) == 2
+    err = capsys.readouterr().err
+    assert "Unauthorized" in err and "MAL-TOKEN-xyz" not in err
+
+
+def args_for(tmp_path, cfg):
+    args = cli.build_parser().parse_args(["--config", str(cfg), "--plan", str(ROOT / "plan"),
+                                          "--out", str(tmp_path / "out"), "status"])
+    cli.finish_args(args)
+    return args
+
+
+def test_build_channel_picks_console_by_default_and_telegram_from_config(tmp_path, fake, monkeypatch):
+    from mas.channel import ConsoleChannel
+    monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
+    monkeypatch.delenv("TELEGRAM_CHAT_ID", raising=False)
+    assert isinstance(cli.build_channel(args_for(tmp_path, cfg_file(tmp_path))), ConsoleChannel)
+    cfg, env = tg_cfg(tmp_path, fake, env_text=f"TELEGRAM_BOT_TOKEN={TOKEN}\nTELEGRAM_CHAT_ID={CHAT}\n")
+    chan = cli.build_channel(args_for(tmp_path, cfg))
+    assert isinstance(chan, tg.TelegramChannel) and chan.chat_id == str(CHAT)
+
+
+def test_build_channel_unknown_value_is_a_clear_error(tmp_path, capsys):
+    cfg = cfg_file(tmp_path, channel="whatsapp")
+    assert main(["--config", str(cfg), "--plan", str(ROOT / "plan"), "--out", str(tmp_path / "out"),
+                 "step", "F1-1"]) == 2
+    assert "whatsapp" in capsys.readouterr().err
+
+
+def test_telegram_channel_without_chat_id_is_a_clear_error(tmp_path, fake, capsys, monkeypatch):
+    monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
+    monkeypatch.delenv("TELEGRAM_CHAT_ID", raising=False)
+    cfg, _ = tg_cfg(tmp_path, fake)
+    assert main(["--config", str(cfg), "--plan", str(ROOT / "plan"), "--out", str(tmp_path / "out"),
+                 "step", "F1-1"]) == 2
+    err = capsys.readouterr().err
+    assert "TELEGRAM_CHAT_ID" in err and "telegram-setup" in err and TOKEN not in err
+
+
+def test_build_loop_attaches_the_channel_and_on_wait_reaches_telegram(tmp_path, fake, monkeypatch):
+    monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
+    monkeypatch.delenv("TELEGRAM_CHAT_ID", raising=False)
+    cfg, _ = tg_cfg(tmp_path, fake, env_text=f"TELEGRAM_BOT_TOKEN={TOKEN}\nTELEGRAM_CHAT_ID={CHAT}\n")
+    args = args_for(tmp_path, cfg)
+    chan = cli.build_channel(args)
+    with State(args.db) as st:
+        loop = cli.build_loop(args, st, chan)
+        assert chan.ctl is loop
+        loop.runner.on_wait("planner", datetime(2026, 12, 4, 18, 30))
+    text = fake.sent_texts()[-1]
+    assert "Límite de uso" in text and "planner" in text and "18:30" in text
+
+
+def test_reader_gives_state_budget_and_log_from_another_thread(tmp_path):
+    from mas.report import Reader
+    cfg = yaml.safe_load(cfg_file(tmp_path).read_text(encoding="utf-8"))
+    with State(tmp_path / "x.db") as st:
+        st.add("F1-1")
+        st.set_status("F1-1", "running")
+    (tmp_path / "runs" / "F1-1").mkdir(parents=True)
+    (tmp_path / "runs" / "F1-1" / "log.md").write_text("una linea\n", encoding="utf-8")
+    reader = Reader(tmp_path / "x.db", cfg, tmp_path)
+    got = {}
+    t = threading.Thread(target=lambda: got.update(s=reader.status(), b=reader.budget(), l=reader.log("F1-1")))
+    t.start()
+    t.join(10)
+    assert "F1-1" in got["s"] and "Total" in got["b"] and "una linea" in got["l"]
+
+
+def test_telegram_listen_needs_the_telegram_channel(tmp_path, capsys):
+    cfg = cfg_file(tmp_path)  # channel por defecto: console
+    assert main(["--config", str(cfg), "--plan", str(ROOT / "plan"), "--out", str(tmp_path / "out"),
+                 "telegram-listen"]) == 2
+    assert "channel: telegram" in capsys.readouterr().err
+
+
+def test_telegram_listen_announces_and_answers_status_until_ctrl_c(tmp_path, fake, monkeypatch, capsys):
+    monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
+    monkeypatch.delenv("TELEGRAM_CHAT_ID", raising=False)
+    cfg, _ = tg_cfg(tmp_path, fake, env_text=f"TELEGRAM_BOT_TOKEN={TOKEN}\nTELEGRAM_CHAT_ID={CHAT}\n")
+    with State(tmp_path / "x.db") as st:
+        st.add("F1-1")
+
+    def listen(self, stop=None):  # deja que el hilo de sondeo conteste /status y luego Ctrl+C
+        import time
+        fake.add_message("/status")
+        deadline = time.time() + 5
+        while time.time() < deadline and not any("Fase F1" in t for t in fake.sent_texts()):
+            time.sleep(0.02)
+        raise KeyboardInterrupt
+    monkeypatch.setattr(tg.TelegramChannel, "listen", listen)
+    assert main(["--config", str(cfg), "--plan", str(ROOT / "plan"), "--out", str(tmp_path / "out"),
+                 "telegram-listen"]) == 0
+    texts = fake.sent_texts()
+    assert any("escuchando" in t.lower() for t in texts)
+    assert any("Fase F1" in t for t in texts)  # /status contestado desde el hilo de sondeo
+    assert TOKEN not in capsys.readouterr().out
