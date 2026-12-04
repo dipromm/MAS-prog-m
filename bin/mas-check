@@ -1,0 +1,9 @@
+#!/usr/bin/env python3
+"""mas-check: ver mas/gates.py. Solo imprime fallos."""
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from mas.gates import main_check  # noqa: E402
+
+sys.exit(main_check(sys.argv[1:]))

@@ -22,7 +22,8 @@ def check_command():
     if env:
         return env  # cadena: se ejecuta con shell, igual en Windows y en Linux
     bin_dir = Path(os.environ.get("MAS_BIN") or ROOT / "bin")
-    for name in ("mas-check", "mas-check.cmd", "mas-check.py"):
+    names = ("mas-check.cmd", "mas-check", "mas-check.py") if os.name == "nt"         else ("mas-check", "mas-check.py", "mas-check.cmd")
+    for name in names:
         f = bin_dir / name
         if f.is_file():
             return [sys.executable, str(f)] if f.suffix == ".py" else [str(f)]

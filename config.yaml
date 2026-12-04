@@ -29,3 +29,12 @@ tools:                      # --allowedTools por rol
   implementer: [Read, Glob, Grep, Edit, Write, Bash]
   reviewer: [Read, Glob, Grep, Write, "Bash(git diff:*)", "Bash(git log:*)", "Bash(git show:*)"]
   summarizer: [Read]
+git:
+  remote: origin
+  main: main                # nunca se toca: ni commit, ni push, ni merge
+ci:
+  poll_s: 10
+  appear_timeout_s: 120     # espera a que aparezca la ejecución de CI tras el push
+gates:
+  timeout_s: 900
+  protected: [data, IA_OWL, IA_JSON, mazos/bloomburrow_jsonld, .github]   # igual que plugin/hooks/protect.py
