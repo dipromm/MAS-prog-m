@@ -1,0 +1,218 @@
+"""Hooks del plugin: comandos permitidos/bloqueados y rutas con barras de Windows y Linux."""
+import importlib.util
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+HOOKS = ROOT / "plugin" / "hooks"
+
+
+def load(name):
+    spec = importlib.util.spec_from_file_location(name, HOOKS / f"{name}.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def run_hook(name, payload, env=None):
+    return subprocess.run(
+        [sys.executable, str(HOOKS / f"{name}.py")], input=json.dumps(payload),
+        capture_output=True, text=True, encoding="utf-8", env=env,
+    )
+
+
+# ---------- guard ----------
+
+BLOCKED = [
+    "git push", "git push origin step/F1-1", "git push --force", "git push -f",
+    "git merge main", "git rebase main", "git tag v1", "git reset --hard",
+    "git reset --hard HEAD~1", "git clean -fd", "git branch -D foo",
+    "git branch --delete --force foo", "git commit --amend --force",
+    "git -C ../x push", "git -c core.x=1 push", "git --no-pager push",
+    "cd repo && git push", "cargo test; git push", "echo hi | git push",
+    "FOO=1 git push", "sudo git push", "/usr/bin/git push", "git.exe push",
+    'bash -c "git push"', "sh -c 'git reset --hard'", "echo $(git push)", "`git push`",
+    "cat .env", "type .env", "cat ./.env", r"cat C:\Proyectos\magic\.env",
+    "head -n1 sub/.env.local", "grep KEY .env", "Get-Content .env",
+    "git push\ngit status",
+]
+
+ALLOWED = [
+    "cargo test", "cargo test --workspace -- --nocapture", "cargo clippy -- -D warnings",
+    "git status", "git diff", "git diff --stat", "git log --oneline -5", "git add -A",
+    "git commit -m 'fix: arregla push y merge'", "git branch", "git branch -d hecho",
+    "git reset HEAD fichero", "git reset --soft HEAD~1", "git checkout step/F1-1",
+    "git stash", "pytest -q", "python -m pytest", "ls -la", "cat .env.example",
+    "cat README.md", "echo 'no hago git push'", "grep -rn push src/", "rg tag src",
+    "", "   ",
+]
+
+
+@pytest.mark.parametrize("cmd", BLOCKED)
+def test_guard_blocks(cmd):
+    assert load("guard").check_command(cmd), cmd
+
+
+@pytest.mark.parametrize("cmd", ALLOWED)
+def test_guard_allows(cmd):
+    guard = load("guard")
+    got = guard.check_command(cmd)
+    assert got is None, (cmd, got)
+
+
+def test_guard_cli_denies_with_exit_2_and_reason():
+    r = run_hook("guard", {"tool_name": "Bash", "tool_input": {"command": "git push"}})
+    assert r.returncode == 2
+    assert "push" in r.stderr
+
+
+def test_guard_cli_allows_cargo_test():
+    r = run_hook("guard", {"tool_name": "Bash", "tool_input": {"command": "cargo test"}})
+    assert r.returncode == 0 and r.stdout == "" and r.stderr == ""
+
+
+def test_guard_cli_ignores_garbage_input():
+    r = subprocess.run([sys.executable, str(HOOKS / "guard.py")], input="no es json",
+                       capture_output=True, text=True, encoding="utf-8")
+    assert r.returncode == 0
+
+
+# ---------- protect ----------
+
+CWD_WIN = r"C:\Proyectos\magic"
+CWD_LIN = "/mnt/c/Proyectos/magic"
+PROTECTED = [
+    "data/cartas.json", "data/sub/x.json", "IA_OWL/a.owl", "IA_JSON/a.json",
+    "mazos/bloomburrow_jsonld/m.jsonld", ".github/workflows/ci.yml",
+    r"data\cartas.json", r"IA_OWL\a.owl", r"mazos\bloomburrow_jsonld\m.jsonld",
+    r".github\workflows\ci.yml", "./data/x", "src/../data/x", r"src\..\data\x",
+    r"C:\Proyectos\magic\data\x.json", "C:/Proyectos/magic/data/x.json",
+    "c:/proyectos/magic/DATA/x.json", "/mnt/c/Proyectos/magic/data/x.json",
+    "/c/Proyectos/magic/IA_OWL/x.owl",
+    str(ROOT / "plugin" / "hooks" / "guard.py"), str(ROOT / "plugin" / "settings.json"),
+    str(ROOT / "plugin" / "roles" / "planner.md"),
+]
+FREE = [
+    "src/main.rs", r"src\main.rs", "crates/engine/src/lib.rs", "docs/data.md",
+    "database/x.rs", "mydata/x", "README.md", r"C:\Proyectos\magic\src\x.rs",
+    "/mnt/c/Proyectos/magic/src/x.rs", "tests/data_loading.rs",
+    str(ROOT / "runs" / "F1-1" / "plan.md"),
+]
+
+
+@pytest.mark.parametrize("cwd", [CWD_WIN, CWD_LIN])
+@pytest.mark.parametrize("path", PROTECTED)
+def test_protect_blocks(path, cwd):
+    assert load("protect").check_path(path, cwd), (path, cwd)
+
+
+@pytest.mark.parametrize("cwd", [CWD_WIN, CWD_LIN])
+@pytest.mark.parametrize("path", FREE)
+def test_protect_allows(path, cwd):
+    got = load("protect").check_path(path, cwd)
+    assert got is None, (path, cwd, got)
+
+
+def test_protect_cli_blocks_data_edit_with_windows_slashes():
+    r = run_hook("protect", {"tool_name": "Edit", "cwd": CWD_WIN,
+                             "tool_input": {"file_path": r"C:\Proyectos\magic\data\x.json"}})
+    assert r.returncode == 2 and "data" in r.stderr
+
+
+def test_protect_cli_allows_normal_edit():
+    r = run_hook("protect", {"tool_name": "Write", "cwd": CWD_LIN,
+                             "tool_input": {"file_path": "/mnt/c/Proyectos/magic/src/a.rs"}})
+    assert r.returncode == 0 and r.stderr == ""
+
+
+def test_protect_cli_without_path_allows():
+    r = run_hook("protect", {"tool_name": "Write", "cwd": CWD_LIN, "tool_input": {}})
+    assert r.returncode == 0
+
+
+# ---------- format ----------
+
+def test_format_picks_tool_by_extension():
+    fmt = load("format")
+    have = lambda name: f"/bin/{name}"  # noqa: E731
+    assert fmt.format_command("a/b.rs", have)[0].endswith("rustfmt")
+    assert fmt.format_command(r"a\b.PY", have)[:2] == ["/bin/ruff", "format"]
+    assert fmt.format_command("a/b.md", have) is None
+    assert fmt.format_command("a/b.toml", have) is None
+
+
+def test_format_skips_when_tool_missing():
+    fmt = load("format")
+    assert fmt.format_command("a.rs", lambda _: None) is None
+
+
+def test_format_cli_silent_without_path_or_tool():
+    r = run_hook("format", {"tool_name": "Edit", "tool_input": {"file_path": "no/existe.txt"}})
+    assert r.returncode == 0 and r.stdout == "" and r.stderr == ""
+
+
+# ---------- stop_gate ----------
+
+def test_stop_gate_respects_stop_hook_active():
+    gate = load("stop_gate")
+    called = []
+    out = gate.decide({"stop_hook_active": True, "cwd": "x"},
+                      check=lambda cwd: called.append(1) or (1, "falla"), dirty=lambda cwd: True)
+    assert out is None and not called
+
+
+def test_stop_gate_passes_when_check_ok():
+    gate = load("stop_gate")
+    assert gate.decide({"cwd": "x"}, check=lambda cwd: (0, "ok"), dirty=lambda cwd: True) is None
+
+
+def test_stop_gate_blocks_with_trimmed_failure():
+    gate = load("stop_gate")
+    log = "\n".join(f"linea {i}" for i in range(500))
+    out = gate.decide({"cwd": "x"}, check=lambda cwd: (1, log), dirty=lambda cwd: True)
+    assert out["decision"] == "block"
+    assert "linea 499" in out["reason"] and "linea 0\n" not in out["reason"]
+    assert out["reason"].count("\n") < 80
+
+
+def test_stop_gate_skips_clean_tree():
+    gate = load("stop_gate")
+    out = gate.decide({"cwd": "x"}, check=lambda cwd: (1, "falla"), dirty=lambda cwd: False)
+    assert out is None
+
+
+def test_stop_gate_cli_blocks_then_yields(tmp_path):
+    import os
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    (tmp_path / "x.txt").write_text("hola", encoding="utf-8")
+    fail = f'{sys.executable} -c "print(\'FALLO en test_x\'); raise SystemExit(1)"'
+    env = {**os.environ, "MAS_CHECK_CMD": fail}
+    r = run_hook("stop_gate", {"cwd": str(tmp_path), "stop_hook_active": False}, env=env)
+    assert r.returncode == 0
+    assert json.loads(r.stdout)["decision"] == "block"
+    assert "FALLO en test_x" in r.stdout
+    r = run_hook("stop_gate", {"cwd": str(tmp_path), "stop_hook_active": True}, env=env)
+    assert r.returncode == 0 and r.stdout == ""
+
+
+def test_stop_gate_without_check_command_does_not_block(tmp_path):
+    import os
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    (tmp_path / "x.txt").write_text("hola", encoding="utf-8")
+    env = {k: v for k, v in os.environ.items() if k != "MAS_CHECK_CMD"}
+    env["MAS_BIN"] = str(tmp_path / "no-bin")
+    r = run_hook("stop_gate", {"cwd": str(tmp_path)}, env=env)
+    assert r.returncode == 0 and r.stdout == ""
+
+
+# ---------- cargo test normal pasa ----------
+
+def test_cargo_test_passes_every_hook_gate():
+    guard, protect = load("guard"), load("protect")
+    assert guard.check_command("cargo test") is None
+    assert guard.check_command("cargo test -p engine --lib") is None
+    assert protect.check_path("crates/engine/tests/it.rs", CWD_WIN) is None

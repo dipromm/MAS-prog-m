@@ -11,7 +11,7 @@ TEXT_CALLS = {"read_text", "write_text", "open"}
 def test_every_text_io_call_sets_utf8():
     """Toda lectura/escritura de texto fija encoding='utf-8' (en Windows el defecto es cp1252)."""
     bad = []
-    for f in [*ROOT.glob("mas/*.py"), *ROOT.glob("tests/*.py")]:
+    for f in [*ROOT.glob("mas/*.py"), *ROOT.glob("tests/*.py"), *ROOT.glob("plugin/hooks/*.py")]:
         for n in ast.walk(ast.parse(f.read_text(encoding="utf-8"))):
             if not isinstance(n, ast.Call):
                 continue
