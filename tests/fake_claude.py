@@ -2,7 +2,7 @@
 
 Guion: el fichero JSON de FAKE_CLAUDE_SCENARIO es una lista de pasos; cada
 llamada consume el siguiente (el último se repite). Cada paso es un dict:
-  mode: ok | error | limit | sleep | garbage
+  mode: ok | error | limit | sleep | garbage | fixture (salida real guardada)
   cost, turns, text, reset (texto tras el aviso de límite), subtype
 Cada llamada añade una línea JSON {argv, stdin} a FAKE_CLAUDE_LOG.
 """
@@ -14,6 +14,7 @@ from pathlib import Path
 
 
 def main():
+    sys.stdout.reconfigure(encoding="utf-8")  # como el claude real; en Windows sería cp1252
     argv, stdin = sys.argv[1:], sys.stdin.read()
     log = os.environ.get("FAKE_CLAUDE_LOG")
     if log:
@@ -30,6 +31,9 @@ def main():
         time.sleep(step.get("seconds", 60))
     if mode == "garbage":
         print("esto no es json")
+        return 0
+    if mode == "fixture":
+        print((Path(__file__).parent / "fixtures" / "claude_ok.json").read_text(encoding="utf-8"))
         return 0
     result = {
         "type": "result",

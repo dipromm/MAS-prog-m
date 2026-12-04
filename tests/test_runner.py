@@ -171,3 +171,42 @@ def test_parse_reset():
     # ya pasó hoy: mañana
     assert parse_reset("limit reached - resets 9:30am", now) == datetime(2026, 12, 5, 9, 30)
     assert parse_reset("sin hora", now) is None
+
+
+def test_limit_text_in_successful_answer_does_not_wait(env):
+    """El detector solo mira errores de claude, nunca el texto de una respuesta correcta."""
+    env.scenario({"mode": "ok", "text": "Claude AI usage limit reached, resets 3pm"})
+    r = env.make().run("implementer", "x", step="F1-1")
+    assert r.ok and env.sleeps == [] and len(env.calls()) == 1
+    assert env.ledger()[0]["outcome"] == "ok"
+
+
+def test_limit_text_with_exit_zero_and_no_json_does_not_wait(env, monkeypatch):
+    """Salida sin JSON y código 0 que menciona el límite: es un error, no una espera."""
+    env.scenario({"mode": "garbage"})
+    monkeypatch.setattr("mas.runner._LIMIT_RE", __import__("re").compile("esto no"))
+    with pytest.raises(RunnerError, match="JSON"):
+        env.make().run("implementer", "x", step="F1-1")
+    assert env.sleeps == []
+
+
+def test_real_output_fixture_is_parsed(env):
+    """tests/fixtures/claude_ok.json es salida real de `claude -p --output-format json`."""
+    env.scenario({"mode": "fixture"})
+    r = env.make().run("implementer", "x", step="F1-1")
+    assert r.ok and r.subtype == "success" and r.turns == 1
+    assert r.cost == pytest.approx(0.00125086)
+    row = env.ledger()[0]
+    assert (row["input_tokens"], row["output_tokens"]) == ("2", "307")
+    assert row["cache_read_tokens"] == "17541" and row["cache_creation_tokens"] == "7374"
+
+
+def test_fake_has_the_fields_the_runner_reads_in_real_output():
+    real = json.loads((FAKE.parent / "fixtures" / "claude_ok.json").read_text(encoding="utf-8"))
+    import subprocess, os
+    fake = json.loads(subprocess.run(
+        [sys.executable, str(FAKE)], capture_output=True, text=True, encoding="utf-8",
+        input="", env={**os.environ, "FAKE_CLAUDE_SCENARIO": str(FAKE.parent / "fixtures" / "ok.json")},
+    ).stdout)
+    assert set(fake) <= set(real)
+    assert set(fake["usage"]) <= set(real["usage"])
