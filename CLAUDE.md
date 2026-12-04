@@ -13,7 +13,10 @@ por Telegram. Diseño completo: `docs/plan-mas.md` (sección "Estructura").
 
 ## Estructura
 
-- `mas/cli.py` — CLI (argparse): `status` ahora; `run|step|pause|resume` después
+- `mas/cli.py` — CLI (argparse): `status|next|sync|run|step|pause|resume`
+- `mas/loop.py` — bucle del paso y de la fase (etapas guardadas en `state.db`, se reanuda tras un corte)
+- `mas/gates.py`, `mas/gitops.py` — puertas (mas-check, Hecho cuando, diff, integridad) y git/PR/CI
+- `mas/channel.py` — interfaz con el usuario (Telegram en M7); `bin/` — `mas-test`, `mas-check`
 - `mas/state.py` — estado por paso en SQLite: estado, intentos, coste
 - `config.yaml` — rutas, modelos, presupuestos
 - `plan/` — timeline y `policy.yaml` (versionados, `policy.yaml` se edita a mano)

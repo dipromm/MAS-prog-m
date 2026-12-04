@@ -4,6 +4,7 @@ paths:
   root: C:\Proyectos\MAS-prog-m
   target: C:\Proyectos\magic
   db: runs/state.db
+  runs: runs                # runs/<paso>/ (plan.md, review.json...) y runs/pause.flag
   ledger: ledger.csv
   plugin: plugin
   protected: plugin/protected.json   # única lista de rutas protegidas (protect.py y gates.py)
@@ -30,10 +31,15 @@ tools:                      # --allowedTools por rol
   implementer: [Read, Glob, Grep, Edit, Write, Bash]
   reviewer: [Read, Glob, Grep, Write, "Bash(git diff:*)", "Bash(git log:*)", "Bash(git show:*)"]
   summarizer: [Read]
+loop:
+  max_fixes: 2              # rondas de cambios del revisor; a la siguiente rechazada te pregunta
+  max_ci_failures: 3
+  merge_poll_s: 60          # cada cuánto mira si fusionaste el PR de la fase
 git:
   remote: origin
   main: main                # nunca se toca: ni commit, ni push, ni merge
 ci:
+  enabled: true            # false: no espera CI por paso ni por fase
   poll_s: 10
   appear_timeout_s: 120     # espera a que aparezca la ejecución de CI tras el push
 gates:

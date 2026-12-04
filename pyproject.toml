@@ -17,3 +17,4 @@ packages = ["mas"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = ["real_gates: el bucle ejecuta pytest de verdad en el repo objetivo (lento)"]

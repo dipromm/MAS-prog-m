@@ -74,3 +74,90 @@ def test_manual_step_stays_pending(tmp_path):
     run(tmp_path, *plan_args(tmp_path), "next")
     with State(tmp_path / "x.db") as st:
         assert st.get("F1-0").status == "pending"
+
+
+# ---------- M6: run | step | pause | resume ----------
+
+import yaml  # noqa: E402
+
+from mas import cli  # noqa: E402
+
+
+def cfg_file(tmp_path, **extra):
+    cfg = {"paths": {"runs": str(tmp_path / "runs"), "db": str(tmp_path / "x.db"),
+                     "target": str(tmp_path / "target"), "ledger": str(tmp_path / "ledger.csv"),
+                     "plugin": "plugin"},
+           "models": {"planner": "opus", "implementer": "sonnet", "reviewer": "opus", "summarizer": "haiku"},
+           "tools": {"planner": ["Read"], "implementer": ["Read"], "reviewer": ["Read"], "summarizer": ["Read"]},
+           "budgets": {"step_usd": 5.0, "phase_usd": 50.0, "max_turns": 40, "max_attempts": 3},
+           "git": {"remote": "origin", "main": "main"}, "ci": {"poll_s": 3, "appear_timeout_s": 9},
+           **extra}
+    f = tmp_path / "config.yaml"
+    f.write_text(yaml.safe_dump(cfg), encoding="utf-8")
+    return f
+
+
+def test_pause_creates_flag_and_resume_removes_it(tmp_path, capsys):
+    cfg = cfg_file(tmp_path)
+    assert main(["--config", str(cfg), "pause"]) == 0
+    assert (tmp_path / "runs" / "pause.flag").exists()
+    main(["--config", str(cfg), "status"])
+    assert "en pausa" in capsys.readouterr().out
+    assert main(["--config", str(cfg), "resume"]) == 0
+    assert not (tmp_path / "runs" / "pause.flag").exists()
+    main(["--config", str(cfg), "status"])
+    assert "en pausa" not in capsys.readouterr().out
+
+
+def test_resume_requeues_blocked_steps_keeping_stage_and_cost(tmp_path, capsys):
+    cfg = cfg_file(tmp_path)
+    with State(tmp_path / "x.db") as st:
+        for i in ("F1-1", "F1-2", "F1-3"):
+            st.add(i)
+        st.set_status("F1-1", "blocked")
+        st.set_status("F1-2", "failed")
+        st.set_status("F1-3", "done")
+        st.set_stage("F1-1", "implement")
+        st.add_attempt("F1-1")
+        st.add_cost("F1-1", 2.0)
+    assert main(["--config", str(cfg), "resume"]) == 0
+    assert "2" in capsys.readouterr().out
+    with State(tmp_path / "x.db") as st:
+        a, b, c = st.get("F1-1"), st.get("F1-2"), st.get("F1-3")
+        assert (a.status, a.attempts, a.stage, a.cost) == ("pending", 0, "implement", 2.0)
+        assert b.status == "pending" and c.status == "done"
+
+
+def test_build_loop_wires_config_policy_and_target(tmp_path):
+    cfg = cfg_file(tmp_path)
+    args = cli.build_parser().parse_args(["--config", str(cfg), "--plan", str(ROOT / "plan"),
+                                          "--out", str(tmp_path / "out"), "status"])
+    cli.finish_args(args)
+    from mas.channel import ConsoleChannel
+    with State(args.db) as st:
+        loop = cli.build_loop(args, st, ConsoleChannel(print_fn=lambda *_: None))
+    assert loop.target == tmp_path / "target" and loop.runs == tmp_path / "runs"
+    assert loop.classes["F2-2"] == "critical" and "F1-1" in loop.by_id
+    assert loop.ops.remote == "origin" and loop.ops.poll_s == 3 and loop.ops.appear_timeout_s == 9
+    assert loop.runner.target == tmp_path / "target"
+
+
+def test_runner_accepts_a_command_list_in_config(tmp_path):
+    from mas.runner import Runner
+    cfg = cfg_file(tmp_path, runner={"claude": ["python", "fake.py"]})
+    cfg = yaml.safe_load(cfg.read_text(encoding="utf-8"))
+    assert Runner(cfg, tmp_path).claude_cmd == ["python", "fake.py"]
+
+
+def test_step_command_rejects_unknown_id(tmp_path, capsys):
+    cfg = cfg_file(tmp_path)
+    assert main(["--config", str(cfg), "--plan", str(ROOT / "plan"), "--out", str(tmp_path / "out"),
+                 "step", "F9-9"]) == 2
+    assert "F9-9" in capsys.readouterr().err
+
+
+def test_run_with_unmet_dependencies_is_an_error(tmp_path, capsys):
+    cfg = cfg_file(tmp_path)
+    assert main(["--config", str(cfg), "--plan", str(ROOT / "plan"), "--out", str(tmp_path / "out"),
+                 "step", "F1-2"]) == 2
+    assert "F1-1" in capsys.readouterr().err

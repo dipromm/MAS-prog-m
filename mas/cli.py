@@ -1,4 +1,4 @@
-"""CLI del orquestador: sync | next | status."""
+"""CLI del orquestador: sync | next | status | run | step | pause | resume."""
 import argparse
 import sys
 from pathlib import Path
@@ -6,20 +6,34 @@ from pathlib import Path
 import yaml
 
 from mas import policy, ref, timeline
+from mas.channel import ConsoleChannel
+from mas.gitops import GitOps
+from mas.loop import DONE, Loop
+from mas.runner import Runner
 from mas.state import State
 
 ROOT = Path(__file__).resolve().parent.parent
 NOT_RUNNABLE = ("failed", "blocked")
 
 
-def default_db():
-    cfg = ROOT / "config.yaml"
-    rel = "runs/state.db"
-    if cfg.exists():
-        rel = (yaml.safe_load(cfg.read_text(encoding="utf-8")) or {}).get(
-            "paths", {}
-        ).get("db", rel)
+def load_config(path=None):
+    path = Path(path) if path else ROOT / "config.yaml"
+    if not path.exists():
+        return {}
+    return yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+
+
+def default_db(cfg_path=None):
+    rel = load_config(cfg_path).get("paths", {}).get("db", "runs/state.db")
     return ROOT / rel
+
+
+def runs_dir(cfg):
+    return ROOT / cfg.get("paths", {}).get("runs", "runs")
+
+
+def pause_flag(cfg):
+    return runs_dir(cfg) / "pause.flag"
 
 
 def load_steps(args):
@@ -68,6 +82,8 @@ def phase_key(phase):
 
 
 def cmd_status(args):
+    if pause_flag(args.cfg).exists():
+        print("El piloto está en pausa (`mas resume` para seguir)")
     with State(args.db) as st:
         s = st.summary()
         estados = ", ".join(f"{k}: {v}" for k, v in sorted(s["by_status"].items()))
@@ -90,8 +106,66 @@ def cmd_status(args):
     return 0
 
 
-def main(argv=None):
+def cmd_pause(args):
+    flag = pause_flag(args.cfg)
+    flag.parent.mkdir(parents=True, exist_ok=True)
+    flag.write_text("", encoding="utf-8")
+    print("Pausa activada: el piloto para al terminar la etapa en curso (`mas resume` la quita).")
+    return 0
+
+
+def cmd_resume(args):
+    """Quita la pausa y devuelve a la cola los pasos bloqueados o fallidos (conservan etapa y coste)."""
+    pause_flag(args.cfg).unlink(missing_ok=True)
+    n = 0
+    with State(args.db) as st:
+        for s in st.all():
+            if s.status in ("blocked", "failed"):
+                st.set_status(s.id, "pending")
+                st.reset_counters(s.id)
+                n += 1
+    print(f"Reanudado: {n} pasos de vuelta a la cola.")
+    return 0
+
+
+def build_loop(args, st, channel):
+    """Bucle con la configuración real: Runner de claude, GitOps sobre el repo objetivo y política."""
+    cfg = args.cfg
+    steps = load_steps(args)
+    classes = load_policy(args, steps)
+    timeline.sync_state(st, steps)
+    git, ci = cfg.get("git", {}), cfg.get("ci", {})
+    ops = GitOps(Path(cfg["paths"]["target"]), remote=git.get("remote", "origin"),
+                 main=git.get("main", "main"), poll_s=ci.get("poll_s", 10),
+                 appear_timeout_s=ci.get("appear_timeout_s", 120))
+    runner = Runner(cfg, ROOT, on_wait=lambda role, wake: channel.notify(
+        f"Límite de uso alcanzado: {role} espera hasta las {wake:%H:%M}."))
+    return Loop(cfg, ROOT, steps, classes, st, runner, ops, channel)
+
+
+def cmd_run(args):
+    with State(args.db) as st:
+        outcome = build_loop(args, st, ConsoleChannel()).run(only_phase=args.phase)
+    print(f"Resultado: {outcome}")
+    return 0 if outcome == DONE else 1
+
+
+def cmd_step(args):
+    with State(args.db) as st:
+        loop = build_loop(args, st, ConsoleChannel())
+        if args.id not in loop.by_id:
+            raise timeline.TimelineError(f"el paso {args.id} no existe en el timeline")
+        try:
+            outcome = loop.run_step(args.id)
+        except ValueError as e:
+            raise timeline.TimelineError(str(e)) from None
+    print(f"Resultado: {outcome}")
+    return 0 if outcome == DONE else 1
+
+
+def build_parser():
     p = argparse.ArgumentParser(prog="mas")
+    p.add_argument("--config", type=Path, default=None, help="config.yaml (por defecto el del proyecto)")
     p.add_argument("--db", type=Path, default=None, help="ruta de la base SQLite")
     p.add_argument("--plan", type=Path, default=ROOT / "plan",
                    help="carpeta con timeline.md y los documentos de diseño")
@@ -102,14 +176,33 @@ def main(argv=None):
     sub.add_parser("next", help="siguiente paso que puede ejecutar el piloto").set_defaults(fn=cmd_next)
     sub.add_parser("sync", help="genera fichas, política y referencias, y carga la base"
                    ).set_defaults(fn=cmd_sync)
+    run = sub.add_parser("run", help="recorre las fases: pasos, PR y espera del merge")
+    run.add_argument("--phase", default=None, help="solo esta fase (p. ej. F1)")
+    run.set_defaults(fn=cmd_run)
+    step = sub.add_parser("step", help="ejecuta un solo paso (sus dependencias deben estar hechas)")
+    step.add_argument("id")
+    step.set_defaults(fn=cmd_step)
+    sub.add_parser("pause", help="el piloto para al terminar la etapa en curso").set_defaults(fn=cmd_pause)
+    sub.add_parser("resume", help="quita la pausa y reencola los pasos bloqueados"
+                   ).set_defaults(fn=cmd_resume)
+    return p
+
+
+def finish_args(args):
+    args.cfg = load_config(args.config)
+    if args.db is None:
+        args.db = default_db(args.config)
+    if args.out is None:
+        args.out = args.plan
+
+
+def main(argv=None):
+    p = build_parser()
     args = p.parse_args(argv)
     for stream in (sys.stdout, sys.stderr):  # en Windows el defecto sería cp1252
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8")
-    if args.db is None:
-        args.db = default_db()
-    if args.out is None:
-        args.out = args.plan
+    finish_args(args)
     try:
         return args.fn(args)
     except (timeline.TimelineError, policy.PolicyError, FileNotFoundError) as e:

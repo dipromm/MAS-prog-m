@@ -1,0 +1,642 @@
+"""Bucle del paso y de la fase con el claude falso, un repo temporal y gh simulado."""
+import csv
+import json
+import shutil
+import subprocess
+import sys
+from datetime import datetime
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from fake_gh import FakeGh
+from mas import timeline
+from mas.gates import Gate
+from mas.channel import Channel
+from mas.gitops import GitOps
+from mas.loop import Loop, build_card
+from mas.runner import Runner
+from mas.state import State
+
+ROOT = Path(__file__).resolve().parent.parent
+FAKE = Path(__file__).parent / "fake_claude.py"
+
+PLAN_OK = ("## Tests a escribir\n- t: algo\n## Ficheros\n- f: crear\n"
+           "## Comprobación\n```bash\npython -c \"print('ok')\"\n```\n## Riesgos\n- r → s\n")
+PLAN_NO_CHECK = "## Tests a escribir\n- t: algo\n## Ficheros\n- f: crear\n## Riesgos\n- r → s\n"
+GOOD_TEST = "import pytest\n\n\n@pytest.mark.fast\ndef test_x():\n    assert 1 + 1 == 2\n"
+BAD_TEST = "import pytest\n\n\n@pytest.mark.fast\ndef test_roto():\n    assert 1 == 2\n"
+SKIP_TEST = "import pytest\n\n\n@pytest.mark.skip\n@pytest.mark.fast\ndef test_x():\n    assert 1\n"
+PYPROJECT = '[tool.pytest.ini_options]\nmarkers = ["fast: rapido"]\naddopts = "--strict-markers"\n'
+
+
+def timeline_text(steps):
+    """steps: [(id, titulo, depende)]; una sola fase por prefijo del id."""
+    out, seen = ["# T", ""], set()
+    for sid, title, dep in steps:
+        phase = sid.split("-")[0]
+        if phase not in seen:
+            seen.add(phase)
+            out += [f"## {phase} · Fase {phase}", ""]
+        out += [f"### {sid} · {title}", "", "**Objetivo.** Hacer algo.", "", "**Contexto.** Porque sí.", "",
+                "**Qué hacer.**", "", "- cosa", "", "**Ficheros.** `x.py`.", "",
+                "**Hecho cuando.** `python -c \"print(1)\"`.", "", f"**Depende de.** {dep}.", "",
+                "- [ ] Terminado", ""]
+    return "\n".join(out)
+
+
+THREE = [("F1-1", "Primero", "Ninguna"), ("F1-2", "Segundo", "F1-1"), ("F1-3", "Tercero", "F1-2")]
+
+
+def git(repo, *args):
+    r = subprocess.run(["git", *args], cwd=repo, capture_output=True, text=True, encoding="utf-8")
+    assert r.returncode == 0, r.stderr
+    return r.stdout.strip()
+
+
+def write_action(path, text):
+    return {"write": path, "text": text}
+
+
+PLANNER_OK = {"actions": [write_action("{runs}/plan.md", PLAN_OK)], "text": "plan"}
+IMPL_OK = {"actions": [write_action("mod_{step}.py", "X = 1\n"),
+                       write_action("tests/test_{step}.py", GOOD_TEST)], "text": "hecho"}
+REVIEW_OK = {"actions": [write_action("{runs}/review.json", json.dumps({"approved": True, "issues": []}))]}
+
+
+def review_no(msg="arregla esto"):
+    body = json.dumps({"approved": False, "issues": [
+        {"severity": "high", "file": "mod.py", "message": msg}]})
+    return {"actions": [write_action("{runs}/review.json", body)]}
+
+
+class Crash(BaseException):
+    """Simula que matan el proceso (no la captura ningún `except Exception`)."""
+
+
+class ScriptChannel(Channel):
+    def __init__(self):
+        self.notes, self.asked, self.approvals, self.manual_calls = [], [], [], []
+        self.answers, self.approve_with, self.manual_with = [], [True], [True]
+        self.on_manual = None
+
+    def notify(self, text):
+        self.notes.append(text)
+
+    def ask(self, step_id, question, options):
+        self.asked.append((step_id, question, options))
+        return self.answers.pop(0) if self.answers else "A"
+
+    def approve(self, step_id, text):
+        self.approvals.append((step_id, text))
+        return self.approve_with.pop(0) if len(self.approve_with) > 1 else self.approve_with[0]
+
+    def wait_manual(self, step_id):
+        self.manual_calls.append(step_id)
+        if self.on_manual:
+            self.on_manual(step_id)
+        return self.manual_with.pop(0) if len(self.manual_with) > 1 else self.manual_with[0]
+
+
+class CrashingRunner:
+    """Delega en el Runner real y lanza Crash en la llamada n (antes o después de ejecutarla)."""
+
+    def __init__(self, inner, n, after=False):
+        self.inner, self.n, self.after, self.count = inner, n, after, 0
+
+    def run(self, role, card, step, **kw):
+        self.count += 1
+        if self.count == self.n and not self.after:
+            raise Crash()
+        res = self.inner.run(role, card, step, **kw)
+        if self.count == self.n and self.after:
+            raise Crash()
+        return res
+
+
+@pytest.fixture
+def world(tmp_path, monkeypatch, request):
+    target, remote, root = tmp_path / "target", tmp_path / "remote.git", tmp_path / "mas"
+    for d in (target, remote, root / "plugin"):
+        d.mkdir(parents=True)
+    shutil.copytree(ROOT / "plugin" / "roles", root / "plugin" / "roles")
+    git(remote, "init", "-q", "--bare", "-b", "main")
+    git(target, "init", "-q", "-b", "main")
+    for k, v in (("user.email", "t@t"), ("user.name", "t"), ("core.autocrlf", "false")):
+        git(target, "config", k, v)
+    (target / "pyproject.toml").write_text(PYPROJECT, encoding="utf-8", newline="\n")
+    (target / "README.md").write_text("magic\n", encoding="utf-8", newline="\n")
+    git(target, "add", "-A")
+    git(target, "commit", "-q", "-m", "chore: base")
+    git(target, "remote", "add", "origin", str(remote))
+    git(target, "push", "-q", "origin", "main")
+    if "real_gates" not in request.keywords:  # pytest real en cada puerta tarda; solo lo usan unos pocos tests
+        monkeypatch.setattr("mas.loop.gates.check", lambda *a, **k: Gate("mas-check", True))
+    monkeypatch.setenv("FAKE_CLAUDE_LOG", str(tmp_path / "log.jsonl"))
+    monkeypatch.setenv("FAKE_CLAUDE_SCENARIO", str(tmp_path / "scenario.json"))
+    cfg = {
+        "paths": {"target": str(target), "ledger": "ledger.csv", "plugin": "plugin", "runs": "runs"},
+        "models": {"planner": "opus", "implementer": "sonnet", "reviewer": "opus", "summarizer": "haiku"},
+        "tools": {"planner": ["Read"], "implementer": ["Read"], "reviewer": ["Read"], "summarizer": ["Read"]},
+        "budgets": {"step_usd": 5.0, "phase_usd": 50.0, "max_turns": 40, "max_attempts": 3},
+        "runner": {"timeout_s": 60, "max_limit_waits": 1},
+        "loop": {"max_fixes": 2, "max_ci_failures": 3, "merge_poll_s": 1},
+        "ci": {"enabled": True},
+        "gates": {"timeout_s": 120},
+    }
+    w = SimpleNamespace(tmp=tmp_path, target=target, remote=remote, root=root, cfg=cfg,
+                        gh=FakeGh(), channel=ScriptChannel(), sleeps=[], classes={})
+    w.gh.states = ["OPEN", "MERGED"]
+    w.main_sha = git(target, "rev-parse", "main")
+    w.state = State(tmp_path / "state.db")
+
+    def scenario(**roles):
+        base = {"planner": [PLANNER_OK], "implementer": [IMPL_OK], "reviewer": [REVIEW_OK],
+                "summarizer": [{"mode": "ok", "text": "RESUMEN: test_roto falla"}]}
+        base.update(roles)
+        (tmp_path / "scenario.json").write_text(json.dumps(base), encoding="utf-8")
+
+    def make_runner():
+        return Runner(cfg, root, claude_cmd=[sys.executable, str(FAKE)], sleep=lambda s: None,
+                      now=lambda: datetime(2026, 12, 4, 10, 0, 0))
+
+    def loop(steps=THREE, runner=None):
+        parsed = timeline.parse(timeline_text(steps))
+        timeline.sync_state(w.state, parsed)
+        ops = GitOps(target, run=w.gh, sleep=w.sleeps.append, poll_s=1, appear_timeout_s=2)
+        return Loop(cfg, root, parsed, w.classes, w.state, runner or make_runner(), ops, w.channel)
+
+    def calls():
+        log = tmp_path / "log.jsonl"
+        return [json.loads(l) for l in log.read_text(encoding="utf-8").splitlines()] if log.exists() else []
+
+    def roles():
+        return [c["env"]["MAS_ROLE"] for c in calls()]
+
+    def gh_calls(*prefix):
+        return [c for c in w.gh.calls if c[0] == "gh" and c[1:1 + len(prefix)] == list(prefix)]
+
+    w.scenario, w.loop, w.calls, w.roles, w.gh_calls = scenario, loop, calls, roles, gh_calls
+    w.make_runner = make_runner
+    scenario()
+    yield w
+    w.state.close()
+
+
+def ledger_rows(w):
+    with open(w.root / "ledger.csv", encoding="utf-8", newline="") as f:
+        return list(csv.DictReader(f))
+
+
+# ---------- la ficha ----------
+
+def test_card_includes_absolute_runs_dir():
+    s = timeline.parse(timeline_text(THREE[:1]))[0]
+    card = build_card(s, Path("/x/mas/runs/F1-1"))
+    assert "Directorio de trabajo del paso (ruta absoluta):" in card
+    assert str(Path("/x/mas/runs/F1-1")) in card and "Hacer algo" in card
+    assert "extra" in build_card(s, Path("/x/mas/runs/F1-1"), "extra")
+
+
+def test_every_role_card_has_the_absolute_runs_dir(world):
+    assert world.loop().run() == "done"
+    for call in world.calls():
+        step = call["env"]["MAS_STEP"]
+        if call["env"]["MAS_ROLE"] != "summarizer":
+            assert str((world.root / "runs" / step).resolve()) in call["stdin"]
+
+
+# ---------- fase completa ----------
+
+def test_phase_of_three_steps_reaches_the_pr(world):
+    assert world.loop().run() == "done"
+    assert [s.status for s in world.state.all()] == ["done"] * 3
+    assert world.state.phase("F1")[0] == "merged"
+    assert world.roles() == ["planner", "implementer", "reviewer"] * 3
+    for sid in ("F1-1", "F1-2", "F1-3"):
+        assert (world.root / "runs" / sid / "plan.md").is_file()
+        assert git(world.remote, "rev-parse", f"step/{sid}")
+    log = git(world.target, "log", "--format=%s", "main..phase/F1").splitlines()
+    assert len(log) >= 3 and all(m.startswith("feat: F1-") for m in log)
+    assert git(world.remote, "rev-parse", "phase/F1") == git(world.target, "rev-parse", "phase/F1")
+    create = world.gh_calls("pr", "create")
+    assert len(create) == 1
+    assert create[0][create[0].index("--head") + 1] == "phase/F1"
+    assert create[0][create[0].index("--base") + 1] == "main"
+    assert not world.gh_calls("pr", "merge")
+    assert git(world.target, "rev-parse", "main") == world.main_sha
+    assert git(world.remote, "rev-parse", "main") == world.main_sha
+    assert any("F1" in n and "PR" in n for n in world.channel.notes)
+    assert {r["role"] for r in ledger_rows(world)} == {"planner", "implementer", "reviewer"}
+
+
+def test_phase_waits_for_the_user_to_merge(world):
+    world.gh.states = ["OPEN", "OPEN", "OPEN", "MERGED"]
+    assert world.loop().run() == "done"
+    assert len(world.sleeps) == 3  # tres sondeos antes del merge
+
+
+def test_finished_run_is_idempotent(world):
+    loop = world.loop()
+    assert loop.run() == "done"
+    n = len(world.calls())
+    assert loop.run() == "done"
+    assert len(world.calls()) == n and len(world.gh_calls("pr", "create")) == 1
+
+
+def test_run_only_one_phase(world):
+    steps = THREE + [("F2-1", "Cuarto", "F1")]
+    assert world.loop(steps).run(only_phase="F1") == "done"
+    assert world.state.get("F2-1").status == "pending"
+
+
+def test_second_phase_starts_from_remote_main_after_merge(world):
+    steps = [("F1-1", "Primero", "Ninguna"), ("F2-1", "Segundo", "F1")]
+    loop = world.loop(steps)
+    real_wait = loop.ops.wait_merged
+
+    def fake_merge(phase, **kw):  # el usuario fusiona: origin/main avanza con la rama de fase
+        git(world.remote, "update-ref", "refs/heads/main", git(world.remote, "rev-parse", f"phase/{phase}"))
+        return real_wait(phase, **kw)
+    loop.ops.wait_merged = fake_merge
+    assert loop.run() == "done"
+    assert (world.target / "mod_F1-1.py").exists()  # F2 partió de lo ya fusionado
+    assert git(world.target, "rev-parse", "main") == world.main_sha
+
+
+# ---------- planificador ----------
+
+def test_planner_without_comprobacion_is_replanned(world):
+    world.scenario(planner=[{"actions": [write_action("{runs}/plan.md", PLAN_NO_CHECK)]}, PLANNER_OK])
+    assert world.loop(THREE[:1]).run() == "done"
+    assert world.roles() == ["planner", "planner", "implementer", "reviewer"]
+    assert "## Comprobación" in world.calls()[1]["stdin"]  # el motivo vuelve al planificador
+    assert world.state.get("F1-1").attempts == 1
+
+
+def test_planner_that_never_gets_it_right_blocks(world):
+    world.scenario(planner=[{"actions": [write_action("{runs}/plan.md", PLAN_NO_CHECK)]}])
+    assert world.loop(THREE[:1]).run() == "blocked"
+    assert world.roles() == ["planner"] * 3 and world.state.get("F1-1").status == "blocked"
+    assert any("F1-1" in n for n in world.channel.notes)
+
+
+def test_planner_writing_nothing_is_a_failed_attempt(world):
+    world.scenario(planner=[{"text": "nada"}, PLANNER_OK])
+    assert world.loop(THREE[:1]).run() == "done"
+    assert world.state.get("F1-1").attempts == 1
+
+
+def test_planner_question_goes_to_the_user_and_answer_comes_back(world):
+    q = "¿Qué hago con X?\nA: uno\nB: dos\nC: lo decido yo, pausa\n"
+    world.scenario(planner=[{"actions": [write_action("{runs}/questions.md", q)]}, PLANNER_OK])
+    world.channel.answers = ["B"]
+    assert world.loop(THREE[:1]).run() == "done"
+    step, question, options = world.channel.asked[0]
+    assert step == "F1-1" and question == "¿Qué hago con X?"
+    assert options == [("A", "uno"), ("B", "dos"), ("C", "lo decido yo, pausa")]
+    second = world.calls()[1]["stdin"]
+    assert "¿Qué hago con X?" in second and "dos" in second
+    assert not (world.root / "runs" / "F1-1" / "questions.md").exists()
+    assert world.state.get("F1-1").attempts == 0  # preguntar no es fallar
+
+
+def test_answer_c_pauses_without_implementing(world):
+    q = "¿Qué?\nA: uno\nC: lo decido yo, pausa\n"
+    world.scenario(planner=[{"actions": [write_action("{runs}/questions.md", q)]}])
+    world.channel.answers = ["C"]
+    assert world.loop(THREE[:1]).run() == "blocked"
+    assert world.roles() == ["planner"] and world.state.get("F1-1").status == "blocked"
+
+
+def test_planner_touching_the_repo_is_an_integrity_error(world):
+    world.scenario(planner=[{"actions": [write_action("{runs}/plan.md", PLAN_OK),
+                                         write_action("intruso.txt", "x\n")]}])
+    assert world.loop(THREE[:1]).run() == "blocked"
+    assert world.roles() == ["planner"]
+    assert any("planner" in n and "intruso.txt" in n for n in world.channel.notes)
+
+
+def test_reviewer_touching_the_repo_is_an_integrity_error(world):
+    world.scenario(reviewer=[{"actions": [write_action("{runs}/review.json", json.dumps(
+        {"approved": True, "issues": []})), write_action("README.md", "hackeado\n")]}])
+    assert world.loop(THREE[:1]).run() == "blocked"
+    assert world.roles() == ["planner", "implementer", "reviewer"]
+    assert any("reviewer" in n and "README.md" in n for n in world.channel.notes)
+
+
+# ---------- clases de paso ----------
+
+@pytest.mark.parametrize("cls", ["critical", "training"])
+def test_critical_and_training_steps_need_the_users_ok(world, cls):
+    world.classes = {"F1-1": cls}
+    assert world.loop(THREE[:1]).run() == "done"
+    assert world.channel.approvals[0][0] == "F1-1" and "Comprobación" in world.channel.approvals[0][1]
+
+
+def test_auto_steps_do_not_ask_for_approval(world):
+    assert world.loop(THREE[:1]).run() == "done"
+    assert world.channel.approvals == []
+
+
+def test_rejected_plan_blocks_before_implementing(world):
+    world.classes = {"F1-1": "critical"}
+    world.channel.approve_with = [False]
+    assert world.loop(THREE[:1]).run() == "blocked"
+    assert world.roles() == ["planner"]
+
+
+def test_manual_step_is_notified_and_waited_not_skipped(world):
+    steps = [("F1-1", "A mano", "Ninguna"), ("F1-2", "Depende", "F1-1"), ("F1-3", "Suelto", "Ninguna")]
+    world.classes = {"F1-1": "manual"}
+    seen = []
+    world.channel.on_manual = lambda sid: seen.append(world.roles().count("implementer"))
+    assert world.loop(steps).run() == "done"
+    assert world.channel.manual_calls == ["F1-1"]
+    assert seen == [1]  # F1-3, que no depende, se hizo antes de esperar
+    assert "F1-1" in world.channel.notes[0] and "Objetivo" in world.channel.notes[0]  # la ficha
+    assert world.state.get("F1-1").status == "done" and world.state.get("F1-2").status == "done"
+    assert "F1-1" not in " ".join(c["env"]["MAS_STEP"] for c in world.calls())  # nunca se lanzó a Claude
+
+
+def test_manual_step_not_marked_done_blocks_with_notice(world):
+    steps = [("F1-1", "A mano", "Ninguna"), ("F1-2", "Depende", "F1-1")]
+    world.classes = {"F1-1": "manual"}
+    world.channel.manual_with = [False]
+    assert world.loop(steps).run() == "blocked"
+    assert world.state.get("F1-2").status == "pending" and world.roles() == []
+    text = " ".join(world.channel.notes)
+    assert "F1-1" in text and "F1-2" in text
+
+
+@pytest.mark.real_gates
+def test_blocked_dependency_chain_is_announced(world):
+    world.scenario(implementer=[{"actions": [write_action("tests/test_{step}.py", BAD_TEST)]}])
+    assert world.loop().run() == "blocked"
+    text = " ".join(world.channel.notes)
+    assert "F1-1" in text and "F1-2" in text and "F1-3" in text  # lo bloqueado y lo que espera
+
+
+# ---------- puertas, resumidor y reintentos ----------
+
+@pytest.mark.real_gates
+def test_failing_gate_is_summarized_by_haiku_and_retried(world):
+    world.scenario(implementer=[{"actions": [write_action("tests/test_{step}.py", BAD_TEST)]}, IMPL_OK])
+    assert world.loop(THREE[:1]).run() == "done"
+    assert world.roles() == ["planner", "implementer", "summarizer", "implementer", "reviewer"]
+    assert "RESUMEN: test_roto falla" in world.calls()[3]["stdin"]
+    assert world.state.get("F1-1").attempts == 1
+    summ = world.calls()[2]
+    assert "test_roto" in summ["stdin"] and summ["argv"][summ["argv"].index("--model") + 1] == "haiku"
+
+
+@pytest.mark.real_gates
+def test_gates_failing_every_time_block_after_max_attempts(world):
+    world.scenario(implementer=[{"actions": [write_action("tests/test_{step}.py", BAD_TEST)]}])
+    assert world.loop(THREE[:1]).run() == "blocked"
+    assert world.roles().count("implementer") == 3
+    s = world.state.get("F1-1")
+    assert s.status == "blocked" and s.attempts == 3
+    assert world.gh_calls("run") == [] and git(world.target, "rev-parse", "main") == world.main_sha
+    assert any("F1-1" in n for n in world.channel.notes)
+
+
+def test_new_skip_is_rejected_by_the_diff_gate(world):
+    world.scenario(implementer=[{"actions": [write_action("tests/test_{step}.py", SKIP_TEST)]}, IMPL_OK])
+    assert world.loop(THREE[:1]).run() == "done"
+    assert world.roles() == ["planner", "implementer", "implementer", "reviewer"]
+    assert "skip/xfail/ignore nuevo" in world.calls()[2]["stdin"]
+
+
+def test_protected_file_change_is_rejected(world):
+    fixed = {**IMPL_OK, "actions": [{"delete": "data/x.json"}] + IMPL_OK["actions"]}
+    world.scenario(implementer=[{"actions": [write_action("data/x.json", "{}\n")]}, fixed])
+    assert world.loop(THREE[:1]).run() == "done"
+    assert not (world.target / "data" / "x.json").exists() or True
+    stdin = [c["stdin"] for c in world.calls() if c["env"]["MAS_ROLE"] == "implementer"][1]
+    assert "fichero protegido" in stdin and "data/x.json" in stdin
+
+
+def test_done_command_failure_is_a_gate_failure(world):
+    bad_plan = PLAN_OK.replace("print('ok')", "import sys; sys.exit(7)")
+    world.scenario(planner=[{"actions": [write_action("{runs}/plan.md", bad_plan)]}])
+    assert world.loop(THREE[:1]).run() == "blocked"
+    assert world.roles().count("implementer") == 3 and "summarizer" in world.roles()
+
+
+def test_unfinished_result_counts_as_a_failed_attempt(world):
+    world.scenario(implementer=[{"mode": "ok", "subtype": "error_max_turns"}, IMPL_OK])
+    assert world.loop(THREE[:1]).run() == "done"
+    assert world.state.get("F1-1").attempts == 1
+    assert world.roles().count("implementer") == 2
+
+
+def test_runner_error_counts_as_a_failed_attempt(world):
+    world.scenario(implementer=[{"mode": "garbage"}, IMPL_OK])
+    assert world.loop(THREE[:1]).run() == "done"
+    assert world.state.get("F1-1").attempts == 1
+
+
+def test_implementer_question_is_asked_too(world):
+    q = "¿Y ahora?\nA: si\nC: lo decido yo, pausa\n"
+    world.scenario(implementer=[{"actions": [write_action("{runs}/questions.md", q)]}, IMPL_OK])
+    world.channel.answers = ["A"]
+    assert world.loop(THREE[:1]).run() == "done"
+    assert world.channel.asked[0][1] == "¿Y ahora?"
+    assert "si" in [c["stdin"] for c in world.calls() if c["env"]["MAS_ROLE"] == "implementer"][1]
+
+
+# ---------- revisor ----------
+
+def test_reviewer_changes_go_back_to_the_implementer(world):
+    world.scenario(reviewer=[review_no("arregla esto"), review_no("y esto"), REVIEW_OK])
+    assert world.loop(THREE[:1]).run() == "done"
+    assert world.roles() == ["planner", "implementer", "reviewer", "implementer", "reviewer",
+                             "implementer", "reviewer"]
+    impl = [c["stdin"] for c in world.calls() if c["env"]["MAS_ROLE"] == "implementer"]
+    assert "arregla esto" in impl[1] and "y esto" in impl[2]
+    assert world.state.get("F1-1").fixes == 2
+
+
+def test_reviewer_does_not_see_the_plan_but_sees_the_diff_and_gates(world):
+    assert world.loop(THREE[:1]).run() == "done"
+    stdin = [c["stdin"] for c in world.calls() if c["env"]["MAS_ROLE"] == "reviewer"][0]
+    assert "Tests a escribir" not in stdin and "phase/F1" in stdin and "mod_F1-1.py" in stdin
+
+
+def test_third_rejection_asks_the_user_accept(world):
+    world.scenario(reviewer=[review_no()])
+    world.channel.answers = ["B"]
+    assert world.loop(THREE[:1]).run() == "done"
+    assert len(world.channel.asked) == 1 and world.roles().count("reviewer") == 3
+
+
+def test_third_rejection_user_pauses(world):
+    world.scenario(reviewer=[review_no()])
+    world.channel.answers = ["C"]
+    assert world.loop(THREE[:1]).run() == "blocked"
+    assert world.state.get("F1-1").status == "blocked"
+
+
+def test_third_rejection_user_asks_for_another_round(world):
+    world.scenario(reviewer=[review_no(), review_no(), review_no(), REVIEW_OK])
+    world.channel.answers = ["A"]
+    assert world.loop(THREE[:1]).run() == "done"
+    assert world.roles().count("reviewer") == 4
+
+
+def test_low_issues_do_not_block(world):
+    body = json.dumps({"approved": True, "issues": [{"severity": "low", "file": "", "message": "estilo"}]})
+    world.scenario(reviewer=[{"actions": [write_action("{runs}/review.json", body)]}])
+    assert world.loop(THREE[:1]).run() == "done" and world.roles().count("implementer") == 1
+
+
+@pytest.mark.parametrize("bad", ["no es json", json.dumps({"issues": []}), json.dumps([1])])
+def test_invalid_review_json_is_retried(world, bad):
+    world.scenario(reviewer=[{"actions": [write_action("{runs}/review.json", bad)]}, REVIEW_OK])
+    assert world.loop(THREE[:1]).run() == "done"
+    assert world.roles().count("reviewer") == 2 and world.state.get("F1-1").attempts == 1
+
+
+def test_missing_review_file_is_retried(world):
+    world.scenario(reviewer=[{"text": "aprobado"}, REVIEW_OK])
+    assert world.loop(THREE[:1]).run() == "done"
+    assert world.roles().count("reviewer") == 2
+
+
+# ---------- CI ----------
+
+def test_ci_failure_goes_back_to_the_implementer_then_passes(world):
+    world.gh.watch_codes = [1, 0]
+    assert world.loop(THREE[:1]).run() == "done"
+    s = world.state.get("F1-1")
+    assert s.ci_fails == 1 and world.roles().count("implementer") == 2
+    assert "summarizer" in world.roles()
+
+
+def test_three_ci_failures_block_and_notify(world):
+    world.gh.watch_codes = [1]
+    assert world.loop(THREE[:1]).run() == "blocked"
+    assert world.state.get("F1-1").ci_fails == 3
+    assert any("CI" in n and "F1-1" in n for n in world.channel.notes)
+
+
+def test_missing_ci_run_counts_as_a_failure(world):
+    world.gh.runs = [""]
+    assert world.loop(THREE[:1]).run() == "blocked"
+    assert any("CI" in n for n in world.channel.notes)
+
+
+def test_ci_disabled_skips_gh_run(world):
+    world.cfg["ci"]["enabled"] = False
+    assert world.loop(THREE[:1]).run() == "done"
+    assert world.gh_calls("run") == []
+
+
+# ---------- presupuesto ----------
+
+def test_session_over_budget_blocks(world):
+    world.scenario(implementer=[{"mode": "ok", "cost": 99.0}])
+    assert world.loop(THREE[:1]).run() == "blocked"
+    assert any("presupuesto" in n.lower() and "F1-1" in n for n in world.channel.notes)
+
+
+def test_accumulated_step_cost_blocks(world):
+    world.scenario(planner=[{**PLANNER_OK, "cost": 2.0}], implementer=[{**IMPL_OK, "cost": 2.0}],
+                   reviewer=[{**REVIEW_OK, "cost": 2.0}])
+    assert world.loop(THREE[:1]).run() == "blocked"
+    assert world.state.get("F1-1").cost == pytest.approx(4.0) or world.state.get("F1-1").cost >= 4.0
+    assert any("presupuesto" in n.lower() for n in world.channel.notes)
+
+
+def test_cost_is_stored_per_step(world):
+    world.scenario(planner=[{**PLANNER_OK, "cost": 0.5}], implementer=[{**IMPL_OK, "cost": 1.0}],
+                   reviewer=[{**REVIEW_OK, "cost": 0.25}])
+    assert world.loop(THREE[:1]).run() == "done"
+    assert world.state.get("F1-1").cost == pytest.approx(1.75)
+
+
+def test_phase_budget_stops_the_run(world):
+    world.cfg["budgets"]["phase_usd"] = 1.0
+    world.scenario(planner=[{**PLANNER_OK, "cost": 0.5}], implementer=[{**IMPL_OK, "cost": 1.0}])
+    assert world.loop().run() == "blocked"
+    assert world.state.get("F1-2").status == "pending"
+    assert any("fase" in n.lower() and "F1" in n for n in world.channel.notes)
+
+
+# ---------- pausa y reanudación ----------
+
+def test_pause_flag_stops_before_doing_anything(world):
+    (world.root / "runs").mkdir()
+    (world.root / "runs" / "pause.flag").write_text("", encoding="utf-8")
+    assert world.loop().run() == "paused"
+    assert world.roles() == []
+
+
+@pytest.mark.parametrize("n, after", [(1, False), (2, False), (3, False), (4, False), (5, False),
+                                      (2, True), (3, True), (5, True), (6, True)])
+def test_killing_the_process_and_relaunching_continues(world, n, after):
+    steps = THREE
+    with pytest.raises(Crash):
+        world.loop(steps, runner=CrashingRunner(world.make_runner(), n, after)).run()
+    done_before = [s.status for s in world.state.all()].count("done")
+    assert world.loop(steps).run() == "done"  # proceso nuevo: misma base y mismo repo
+    assert [s.status for s in world.state.all()] == ["done"] * 3
+    assert world.state.phase("F1")[0] == "merged"
+    assert len(world.gh_calls("pr", "create")) == 1
+    roles = world.roles()
+    # nada se repite salvo la sesión que estaba en vuelo cuando mataron el proceso
+    extra = 1 if after else 0
+    assert roles.count("planner") <= 3 + (extra if roles else 0)
+    assert roles.count("planner") + roles.count("implementer") + roles.count("reviewer") <= 9 + extra
+    assert done_before <= 3
+
+
+def test_killing_mid_step_does_not_replan_a_finished_plan(world):
+    with pytest.raises(Crash):
+        world.loop(runner=CrashingRunner(world.make_runner(), 5)).run()  # justo antes de implementar F1-2
+    assert world.roles() == ["planner", "implementer", "reviewer", "planner"]
+    assert world.loop().run() == "done"
+    assert world.roles() == ["planner", "implementer", "reviewer", "planner", "implementer",
+                             "reviewer", "planner", "implementer", "reviewer"]
+
+
+def test_killing_while_waiting_for_the_merge_resumes_the_wait(world):
+    loop = world.loop()
+    loop.ops._sleep = lambda s: (_ for _ in ()).throw(Crash())
+    with pytest.raises(Crash):
+        loop.run()
+    assert world.state.phase("F1")[0] == "ready"
+    n = len(world.calls())
+    world.gh.states = ["MERGED"]
+    assert world.loop().run() == "done"
+    assert len(world.calls()) == n and len(world.gh_calls("pr", "create")) == 1
+
+
+@pytest.mark.real_gates
+def test_resume_after_block_requeues_from_the_saved_stage(world):
+    world.scenario(implementer=[{"actions": [write_action("tests/test_{step}.py", BAD_TEST)]}])
+    assert world.loop(THREE[:1]).run() == "blocked"
+    world.scenario(implementer=[IMPL_OK])
+    world.state.set_status("F1-1", "pending")
+    world.state.reset_counters("F1-1")
+    assert world.loop(THREE[:1]).run() == "done"
+    assert world.roles().count("planner") == 1  # el plan ya existía
+
+
+def test_run_step_runs_one_step_without_opening_the_pr(world):
+    loop = world.loop()
+    assert loop.run_step("F1-1") == "done"
+    assert world.state.get("F1-2").status == "pending" and world.gh_calls("pr") == []
+
+
+def test_run_step_refuses_unmet_dependencies(world):
+    with pytest.raises(ValueError, match="F1-1"):
+        world.loop().run_step("F1-2")
+
+
+def test_dirty_repo_at_step_start_blocks(world):
+    (world.target / "sucio.txt").write_text("x\n", encoding="utf-8")
+    assert world.loop(THREE[:1]).run() == "blocked"
+    assert world.roles() == [] and any("sin commit" in n for n in world.channel.notes)

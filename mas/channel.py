@@ -1,0 +1,51 @@
+"""Canal con el usuario: lo que el bucle necesita decirle y preguntarle.
+
+`Channel` es la interfaz; M7 la implementa con Telegram. `ConsoleChannel` sirve para probar
+el piloto a mano en una terminal (avisos por pantalla, respuestas por teclado).
+"""
+
+
+class Channel:
+    def notify(self, text):
+        """Aviso sin respuesta."""
+        raise NotImplementedError
+
+    def ask(self, step_id, question, options):
+        """Pregunta con opciones [(letra, texto)]. Devuelve la letra elegida o None si no responde."""
+        raise NotImplementedError
+
+    def approve(self, step_id, text):
+        """Enseña `text` (el plan) y espera el OK. True si lo da, False si no."""
+        raise NotImplementedError
+
+    def wait_manual(self, step_id):
+        """Espera a que el usuario marque hecho un paso manual. False si no puede esperar más."""
+        raise NotImplementedError
+
+
+class ConsoleChannel(Channel):
+    def __init__(self, input_fn=input, print_fn=print):
+        self._input, self._print = input_fn, print_fn
+
+    def notify(self, text):
+        self._print(f"[aviso] {text}")
+
+    def ask(self, step_id, question, options):
+        self._print(f"[pregunta {step_id}] {question}")
+        for letter, text in options:
+            self._print(f"  {letter}: {text}")
+        letters = {letter for letter, _ in options}
+        while True:
+            answer = self._input("Respuesta: ").strip().upper()
+            if answer in letters:
+                return answer
+            if not answer:
+                return None
+
+    def approve(self, step_id, text):
+        self._print(f"[OK {step_id}] plan:\n{text}")
+        return self._input("¿Lo apruebas? (s/n): ").strip().lower() in ("s", "si", "sí", "y", "yes")
+
+    def wait_manual(self, step_id):
+        return self._input(f"Paso manual {step_id}: escribe 'hecho' cuando lo termines: "
+                           ).strip().lower() in ("hecho", "h", "s", "si", "sí")

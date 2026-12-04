@@ -238,6 +238,19 @@ def _planner_fault(msg):
     return Gate("hecho-cuando", False, msg, fault="planner")
 
 
+def plan_fault(plan):
+    """Motivo por el que el plan.md no cumple el contrato de comprobación, o None si está bien."""
+    cmds = plan_commands(plan)
+    if cmds is None:
+        return "plan.md no tiene la sección `## Comprobación`"
+    if not cmds:
+        return "la sección `## Comprobación` de plan.md no trae ningún comando"
+    bad = [c for c in cmds if _FORBIDDEN_RE.search(c)]
+    if bad:
+        return f"comando prohibido en `## Comprobación`: {bad[0]}"
+    return None
+
+
 def run_done(repo, hecho_cuando, plan=None, timeout=TIMEOUT_S):
     """Ejecuta los comandos que demuestran el «Hecho cuando».
 
@@ -247,14 +260,10 @@ def run_done(repo, hecho_cuando, plan=None, timeout=TIMEOUT_S):
     la puerta se omite (decide el revisor).
     """
     if plan is not None:
+        fault = plan_fault(plan)
+        if fault:
+            return _planner_fault(fault)
         cmds = plan_commands(plan)
-        if cmds is None:
-            return _planner_fault("plan.md no tiene la sección `## Comprobación`")
-        if not cmds:
-            return _planner_fault("la sección `## Comprobación` de plan.md no trae ningún comando")
-        bad = [c for c in cmds if _FORBIDDEN_RE.search(c)]
-        if bad:
-            return _planner_fault(f"comando prohibido en `## Comprobación`: {bad[0]}")
     else:
         cmds = done_commands(hecho_cuando)
         if not cmds:

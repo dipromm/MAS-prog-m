@@ -97,8 +97,13 @@ class Runner:
         """`on_wait(role, hasta)` se llama antes de dormir por el límite de uso."""
         self.cfg, self.root = cfg, Path(root)
         rc = cfg.get("runner", {})
-        self.claude_cmd = list(claude_cmd) if claude_cmd else [
-            shutil.which(rc.get("claude", "claude")) or rc.get("claude", "claude")]
+        exe = rc.get("claude", "claude")
+        if claude_cmd:
+            self.claude_cmd = list(claude_cmd)
+        elif isinstance(exe, list):  # comando con argumentos, p. ej. [python, tests/fake_claude.py]
+            self.claude_cmd = [str(x) for x in exe]
+        else:
+            self.claude_cmd = [shutil.which(exe) or exe]
         self.timeout_s = rc.get("timeout_s", 1800)
         self.margin_s = rc.get("limit_margin_s", 60)
         self.fallback_s = rc.get("limit_fallback_s", 1800)
