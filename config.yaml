@@ -1,0 +1,19 @@
+# Rutas, modelos, presupuestos e intervalo de Telegram.
+# Para usar otro nombre de carpeta (p. ej. mas-prog-magic) cambia solo `paths.root`.
+paths:
+  root: C:\Proyectos\MAS-prog-m
+  target: C:\Proyectos\magic
+  db: runs/state.db
+  ledger: ledger.csv
+models:
+  planner: opus
+  reviewer: opus
+  implementer: sonnet
+  summarizer: haiku
+budgets:
+  step_usd: 5.0
+  phase_usd: 50.0
+  max_turns: 40
+  max_attempts: 3
+telegram:
+  poll_interval_s: 5

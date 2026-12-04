@@ -137,7 +137,7 @@ Diez hitos, cada uno en una sesión de Claude Code abierta en `MAS-prog-m`, con 
   Instala Python 3.13, git, `gh`, Rust y `tmux` en WSL2, y comprueba `claude --version`. Haz `gh auth login` y crea el repo privado `MAS-prog-m`. Crea un bot con @BotFather, guarda su token y saca tu chat ID. Exporta el timeline y el plan de máximo rendimiento a Markdown en `plan/`. Quita la suspensión del PC.
 
   Hecho cuando: `claude -p 'di ok' --model sonnet` responde desde WSL2 y `gh repo view` muestra el repo.
-- [ ] **M1 · CLAUDE.md, esqueleto y estado**
+- [x] **M1 · CLAUDE.md, esqueleto y estado**
 
   Prompt: «Lee la sección Estructura de MAS-prog-m de este plan (abajo). Crea CLAUDE.md de menos de 80 líneas (qué es, comandos, convenciones: Python 3.13, pytest, test primero, nunca llamar al claude real en los tests), pyproject.toml, config.yaml y el paquete mas/ con cli.py y state.py (SQLite: paso, estado, intentos, coste).»
 
