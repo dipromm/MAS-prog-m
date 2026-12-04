@@ -12,6 +12,9 @@ from pathlib import Path
 
 PROTECTED = ["data", "IA_OWL", "IA_JSON", "mazos/bloomburrow_jsonld", ".github"]
 PLUGIN = Path(__file__).resolve().parent.parent
+RUNS = PLUGIN.parent / "runs"
+WRITE_ONLY_RUNS = {"planner", "reviewer", "summarizer"}  # roles que solo escriben en runs/<paso>/
+STEP_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 
 
 def normalize(path):
@@ -26,10 +29,31 @@ def _inside(path, folder):
     return path == folder or path.startswith(folder.rstrip("/") + "/")
 
 
-def check_path(path, cwd, plugin=PLUGIN):
-    """Motivo del bloqueo, o None si se puede editar `path` (relativa a `cwd`)."""
+def _real(path):
+    """Ruta absoluta con `..` y enlaces simbólicos resueltos, en forma canónica."""
+    return normalize(os.path.realpath(path))
+
+
+def _role_reason(path, cwd, role, step, runs_root):
+    if not STEP_RE.match(step or ""):
+        return f"el rol {role} no tiene un paso válido (MAS_STEP): no puede escribir"
+    allowed = Path(runs_root) / step
+    full = Path(path) if os.path.isabs(path) else Path(cwd or os.getcwd()) / path
+    target = _real(full)
+    folder = _real(allowed)
+    if target != folder and _inside(target, folder):
+        return None
+    return f"el rol {role} solo puede escribir dentro de {allowed}{os.sep}"
+
+
+def check_path(path, cwd, plugin=PLUGIN, role=None, step=None, runs_root=RUNS):
+    """Motivo del bloqueo, o None si se puede editar `path` (relativa a `cwd`).
+
+    Con `role` planner, reviewer o summarizer solo se permite runs/<step>/ (resuelta)."""
     if not path:
         return None
+    if role in WRITE_ONLY_RUNS:
+        return _role_reason(path, cwd, role, step, runs_root)
     p = path.replace("\\", "/")
     if not (p.startswith("/") or re.match(r"^[A-Za-z]:/", p)):
         p = f"{(cwd or os.getcwd()).replace(chr(92), '/')}/{p}"
@@ -52,7 +76,8 @@ def main():
     except (ValueError, AttributeError):
         return 0
     sys.stderr.reconfigure(encoding="utf-8")  # en Windows el defecto es cp1252
-    reason = check_path(path, cwd)
+    reason = check_path(path, cwd, role=os.environ.get("MAS_ROLE"),
+                        step=os.environ.get("MAS_STEP"))
     if reason:
         print(f"Bloqueado por protect.py: {reason}. Si el paso lo exige, déjalo en questions.md.",
               file=sys.stderr)

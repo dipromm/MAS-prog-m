@@ -67,6 +67,12 @@ def test_success_builds_command_and_prompt(env):
     assert call["stdin"] == "ROL: implementador\n\nFICHA F1-1"
 
 
+def test_session_gets_role_and_step_in_environment(env):
+    env.scenario({"mode": "ok"})
+    env.make().run("implementer", "x", step="F1-1")
+    assert env.calls()[0]["env"] == {"MAS_ROLE": "implementer", "MAS_STEP": "F1-1"}
+
+
 def test_success_writes_ledger(env):
     env.scenario({"mode": "ok", "cost": 0.4})
     env.make().run("implementer", "x", step="F1-1")

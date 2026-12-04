@@ -134,6 +134,86 @@ def test_protect_cli_without_path_allows():
     assert r.returncode == 0
 
 
+# ---------- protect: roles de solo escritura en runs/<paso>/ ----------
+
+@pytest.fixture
+def runs(tmp_path):
+    """Raíz de MAS con runs/F1-1/ y un repo objetivo aparte."""
+    (tmp_path / "mas" / "runs" / "F1-1").mkdir(parents=True)
+    (tmp_path / "mas" / "runs" / "F1-2").mkdir()
+    (tmp_path / "magic" / "src").mkdir(parents=True)
+    return tmp_path
+
+
+def check_role(runs, path, role="planner", step="F1-1"):
+    return load("protect").check_path(
+        str(path), str(runs / "magic"), role=role, step=step, runs_root=runs / "mas" / "runs")
+
+
+@pytest.mark.parametrize("role", ["planner", "reviewer", "summarizer"])
+def test_role_can_write_inside_its_step_dir(runs, role):
+    assert check_role(runs, runs / "mas" / "runs" / "F1-1" / "plan.md", role) is None
+    assert check_role(runs, runs / "mas" / "runs" / "F1-1" / "sub" / "x.json", role) is None
+
+
+@pytest.mark.parametrize("role", ["planner", "reviewer", "summarizer"])
+def test_role_cannot_write_in_repo(runs, role):
+    assert check_role(runs, runs / "magic" / "src" / "lib.rs", role)
+    assert check_role(runs, "src/lib.rs", role)  # relativa: se resuelve contra el repo
+
+
+def test_role_cannot_write_other_step_or_runs_root(runs):
+    assert check_role(runs, runs / "mas" / "runs" / "F1-2" / "plan.md")
+    assert check_role(runs, runs / "mas" / "runs" / "plan.md")
+    assert check_role(runs, runs / "mas" / "runs" / "F1-10" / "plan.md", step="F1-1")
+    assert check_role(runs, runs / "mas" / "runs" / "F1-1")  # el directorio mismo
+
+
+@pytest.mark.parametrize("rel", [
+    "F1-1/../F1-2/plan.md", "F1-1/../../config.yaml", "F1-1/../../../magic/src/lib.rs",
+    r"F1-1\..\F1-2\plan.md", "../runs/F1-2/plan.md",
+])
+def test_role_cannot_escape_with_dotdot(runs, rel):
+    base = runs / "mas" / "runs"
+    assert check_role(runs, f"{base}/{rel}")
+
+
+def test_role_dotdot_that_stays_inside_is_fine(runs):
+    base = runs / "mas" / "runs"
+    assert check_role(runs, f"{base}/F1-1/sub/../plan.md") is None
+
+
+def test_role_cannot_escape_with_symlink(runs):
+    link = runs / "mas" / "runs" / "F1-1" / "salida"
+    try:
+        link.symlink_to(runs / "magic" / "src", target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("no se pueden crear enlaces simbólicos aquí")
+    assert check_role(runs, link / "lib.rs")
+
+
+@pytest.mark.parametrize("step", ["", "..", ".", "F1-1/../F1-2", "a/b", None])
+def test_role_with_invalid_step_blocks_everything(runs, step):
+    assert check_role(runs, runs / "mas" / "runs" / "F1-1" / "plan.md", step=step)
+
+
+def test_implementer_and_no_role_keep_normal_rules(runs):
+    assert check_role(runs, runs / "magic" / "src" / "lib.rs", role="implementer") is None
+    assert check_role(runs, runs / "magic" / "src" / "lib.rs", role=None) is None
+    assert check_role(runs, runs / "magic" / "data" / "x.json", role="implementer")
+
+
+def test_protect_cli_reads_role_and_step_from_environment(runs):
+    import os
+    env = {**os.environ, "MAS_ROLE": "reviewer", "MAS_STEP": "F1-1"}
+    payload = {"tool_name": "Write", "cwd": str(runs / "magic"),
+               "tool_input": {"file_path": str(runs / "magic" / "src" / "lib.rs")}}
+    r = run_hook("protect", payload, env=env)
+    assert r.returncode == 2 and "runs" in r.stderr
+    env["MAS_ROLE"] = "implementer"
+    assert run_hook("protect", payload, env=env).returncode == 0
+
+
 # ---------- format ----------
 
 def test_format_picks_tool_by_extension():

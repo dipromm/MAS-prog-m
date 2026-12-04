@@ -150,6 +150,7 @@ class Runner:
             [*self.claude_cmd, *self._args(role, budget)], cwd=self.target,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             text=True, encoding="utf-8",
+            env={**os.environ, "MAS_ROLE": role, "MAS_STEP": step},
             start_new_session=sys.platform != "win32",
         )
         try:

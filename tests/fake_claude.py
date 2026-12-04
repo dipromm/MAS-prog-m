@@ -19,7 +19,8 @@ def main():
     log = os.environ.get("FAKE_CLAUDE_LOG")
     if log:
         with open(log, "a", encoding="utf-8") as f:
-            f.write(json.dumps({"argv": argv, "stdin": stdin}) + "\n")
+            env = {k: os.environ.get(k) for k in ("MAS_ROLE", "MAS_STEP")}
+            f.write(json.dumps({"argv": argv, "stdin": stdin, "env": env}) + "\n")
     scen = Path(os.environ["FAKE_CLAUDE_SCENARIO"])
     steps = json.loads(scen.read_text(encoding="utf-8"))
     counter = scen.with_suffix(".n")
