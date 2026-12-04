@@ -25,6 +25,7 @@ class GitOpsError(RuntimeError):
 class CIResult:
     ok: bool
     output: str
+    missing: bool = False  # no apareció ninguna ejecución (no es lo mismo que fallar)
 
 
 def _run(argv, cwd):
@@ -92,9 +93,23 @@ class GitOps:
             self._git("checkout", "-b", branch, start)
         return branch
 
+    def fetch(self):
+        """`git fetch` del remoto; False si no hay remoto o no responde."""
+        return self._git("fetch", "--quiet", self.remote, check=False).returncode == 0
+
+    def base_ref(self):
+        """Punto de partida de una fase: `<remoto>/main` tras un fetch; si no, `main` local.
+
+        Así una fase nueva incluye lo ya fusionado sin tocar nunca la rama main local."""
+        if self.fetch() and self._git("rev-parse", "--verify", "-q",
+                                      f"refs/remotes/{self.remote}/{self.main}", check=False).returncode == 0:
+            return f"{self.remote}/{self.main}"
+        return self.main
+
     def start_phase(self, phase):
-        """Rama phase/<fase> desde main (main solo se lee como punto de partida)."""
-        return self._switch(phase_branch(phase), self.main)
+        """Rama phase/<fase> desde origin/main (main solo se lee como punto de partida)."""
+        branch = phase_branch(phase)
+        return self._switch(branch, self.base_ref() if not self.exists(branch) else self.main)
 
     def start_step(self, step_id, phase):
         """Rama step/<id> desde phase/<fase>, que debe existir."""
@@ -141,6 +156,26 @@ class GitOps:
                      "--title", title, "--body", body)
         return r.stdout.strip().splitlines()[-1]
 
+    def diff_stat(self, base):
+        """`git diff --stat` del árbol actual contra `base` (resumen para el revisor)."""
+        return self._git("diff", "--stat", "--no-color", base).stdout.strip()
+
+    def wait_merged(self, phase, merge_poll_s=60, stop=None):
+        """Espera a que el PR de la fase se fusione (lo hace el usuario, nunca el piloto).
+
+        True si se fusionó; False si `stop()` pide parar; GitOpsError si lo cierran sin fusionar."""
+        head = phase_branch(phase)
+        while True:
+            state = self._gh("pr", "view", head, "--json", "state", "--jq", ".state",
+                             check=False).stdout.strip()
+            if state == "MERGED":
+                return True
+            if state == "CLOSED":
+                raise GitOpsError(f"el PR de {head} se cerró sin fusionar")
+            if stop is not None and stop():
+                return False
+            self._sleep(merge_poll_s)
+
     def _latest_run(self, branch):
         r = self._gh("run", "list", "--branch", branch, "--limit", "1",
                      "--json", "databaseId", "--jq", ".[0].databaseId", check=False)
@@ -154,7 +189,7 @@ class GitOps:
         run_id = self._latest_run(branch)
         while run_id is None:
             if waited >= self.appear_timeout_s:
-                return CIResult(False, f"no apareció ninguna ejecución de CI para {branch}")
+                return CIResult(False, f"no apareció ninguna ejecución de CI para {branch}", missing=True)
             self._sleep(self.poll_s)
             waited += self.poll_s
             run_id = self._latest_run(branch)

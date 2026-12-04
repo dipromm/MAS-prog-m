@@ -4,6 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from fake_gh import FakeGh
 from mas import gitops
 from mas.gitops import GitOps, GitOpsError
 
@@ -12,30 +13,6 @@ def git(repo, *args):
     r = subprocess.run(["git", *args], cwd=repo, capture_output=True, text=True, encoding="utf-8")
     assert r.returncode == 0, r.stderr
     return r.stdout.strip()
-
-
-class FakeGh:
-    """Delega git en el git real y simula gh; guarda todas las órdenes."""
-
-    def __init__(self, runs=None, watch_code=0, pr_exists=False):
-        self.calls, self.runs = [], list(runs or ["4242"])
-        self.watch_code, self.pr_exists = watch_code, pr_exists
-
-    def __call__(self, argv, cwd):
-        self.calls.append(argv)
-        if argv[0] == "git":
-            return gitops._run(argv, cwd)
-        ok = lambda out="": SimpleNamespace(returncode=0, stdout=out, stderr="")  # noqa: E731
-        if argv[1:3] == ["pr", "view"]:
-            return ok("https://x/pr/1") if self.pr_exists else SimpleNamespace(returncode=1, stdout="", stderr="no PR")
-        if argv[1:3] == ["pr", "create"]:
-            return ok("aviso\nhttps://x/pr/7\n")
-        if argv[1:3] == ["run", "list"]:
-            run = self.runs.pop(0) if len(self.runs) > 1 else (self.runs[0] if self.runs else "")
-            return ok(run)
-        if argv[1:3] == ["run", "watch"]:
-            return SimpleNamespace(returncode=self.watch_code, stdout="X build", stderr="")
-        raise AssertionError(f"gh inesperado: {argv}")
 
 
 @pytest.fixture
@@ -258,3 +235,65 @@ def test_wait_ci_gives_up_when_no_run_appears(env):
     res = env.ops.wait_ci("phase/F1")
     assert not res.ok and "no apareció" in res.output
     assert not any(c[1:3] == ["run", "watch"] for c in env.fake.calls)
+
+
+def test_wait_ci_marks_missing_run(env):
+    env.fake.runs = [""]
+    res = env.ops.wait_ci("phase/F1")
+    assert res.missing and not res.ok
+    env.fake.watch_code = 1
+    env.fake.runs = ["5"]
+    res = env.ops.wait_ci("phase/F1")
+    assert not res.missing and not res.ok
+
+
+# ---------- M6: base origin/main, espera del merge, resumen del diff ----------
+
+def test_start_phase_branches_from_remote_main_after_fetch(env):
+    # alguien fusiona un PR en origin/main mientras la copia local de main se queda atrás
+    other = env.repo.parent / "otro"
+    git(env.repo.parent, "clone", "-q", str(env.remote), str(other))
+    for k, v in (("user.email", "t@t"), ("user.name", "t")):
+        git(other, "config", k, v)
+    (other / "nuevo.txt").write_text("n" + chr(10), encoding="utf-8")
+    git(other, "add", "-A")
+    git(other, "commit", "-q", "-m", "feat: fusion de F1")
+    git(other, "push", "-q", "origin", "main")
+    remote_main = git(other, "rev-parse", "HEAD")
+    env.ops.start_phase("F2")
+    assert git(env.repo, "rev-parse", "phase/F2") == remote_main
+    assert git(env.repo, "rev-parse", "main") == env.main  # main local intacto
+
+
+def test_start_phase_without_remote_falls_back_to_local_main(env):
+    git(env.repo, "remote", "remove", "origin")
+    env.ops.start_phase("F1")
+    assert git(env.repo, "rev-parse", "phase/F1") == env.main
+
+
+def test_wait_merged_polls_until_merged(env):
+    env.fake.states = ["OPEN", "OPEN", "MERGED"]
+    sleeps = []
+    env.ops._sleep = sleeps.append
+    assert env.ops.wait_merged("F1", merge_poll_s=7) is True
+    assert sleeps == [7, 7]
+
+
+def test_wait_merged_raises_if_pr_closed_unmerged(env):
+    env.fake.states = ["OPEN", "CLOSED"]
+    with pytest.raises(GitOpsError, match="cerró"):
+        env.ops.wait_merged("F1", merge_poll_s=1)
+
+
+def test_wait_merged_stops_when_asked(env):
+    env.fake.states = ["OPEN"]
+    calls = []
+    assert env.ops.wait_merged("F1", merge_poll_s=1, stop=lambda: calls.append(1) or len(calls) > 2) is False
+
+
+def test_diff_stat_against_phase_branch(env):
+    env.ops.start_phase("F1")
+    env.ops.start_step("F1-1", "F1")
+    edit(env)
+    env.ops.commit("feat: b")
+    assert "b.txt" in env.ops.diff_stat("phase/F1")

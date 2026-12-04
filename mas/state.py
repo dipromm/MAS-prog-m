@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 STATUSES = ("pending", "planning", "running", "review", "blocked", "done", "failed")
+PHASE_STATUSES = ("open", "pr", "ready", "merged")  # abierta, PR creado, CI verde, fusionada
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS steps (
@@ -13,6 +14,20 @@ CREATE TABLE IF NOT EXISTS steps (
     cost     REAL NOT NULL DEFAULT 0
 )
 """
+_PHASES = """
+CREATE TABLE IF NOT EXISTS phases (
+    id     TEXT PRIMARY KEY,
+    status TEXT NOT NULL DEFAULT 'open',
+    pr_url TEXT NOT NULL DEFAULT ''
+)
+"""
+# Columnas añadidas después del esquema inicial: se migran al abrir una base antigua.
+_EXTRA_COLUMNS = {
+    "stage": "TEXT NOT NULL DEFAULT ''",
+    "fixes": "INTEGER NOT NULL DEFAULT 0",
+    "ci_fails": "INTEGER NOT NULL DEFAULT 0",
+}
+_COLS = "id, status, attempts, cost, stage, fixes, ci_fails"
 
 
 @dataclass(frozen=True)
@@ -21,6 +36,9 @@ class Step:
     status: str
     attempts: int
     cost: float
+    stage: str = ""      # etapa del bucle (loop.py) en la que seguir tras un corte
+    fixes: int = 0       # rondas de cambios pedidas por el revisor
+    ci_fails: int = 0    # fallos de CI
 
 
 class State:
@@ -29,6 +47,11 @@ class State:
         path.parent.mkdir(parents=True, exist_ok=True)
         self._db = sqlite3.connect(path)
         self._db.execute(_SCHEMA)
+        self._db.execute(_PHASES)
+        have = {r[1] for r in self._db.execute("PRAGMA table_info(steps)")}
+        for col, decl in _EXTRA_COLUMNS.items():
+            if col not in have:
+                self._db.execute(f"ALTER TABLE steps ADD COLUMN {col} {decl}")
         self._db.commit()
 
     def close(self):
@@ -46,13 +69,13 @@ class State:
 
     def get(self, step_id):
         row = self._db.execute(
-            "SELECT id, status, attempts, cost FROM steps WHERE id = ?", (step_id,)
+            f"SELECT {_COLS} FROM steps WHERE id = ?", (step_id,)
         ).fetchone()
         return Step(*row) if row else None
 
     def all(self):
         rows = self._db.execute(
-            "SELECT id, status, attempts, cost FROM steps ORDER BY rowid"
+            f"SELECT {_COLS} FROM steps ORDER BY rowid"
         ).fetchall()
         return [Step(*r) for r in rows]
 
@@ -73,6 +96,34 @@ class State:
 
     def add_cost(self, step_id, usd):
         self._update(step_id, "UPDATE steps SET cost = cost + ? WHERE id = ?", (usd,))
+
+    def set_stage(self, step_id, stage):
+        self._update(step_id, "UPDATE steps SET stage = ? WHERE id = ?", (stage,))
+
+    def add_fix(self, step_id):
+        self._update(step_id, "UPDATE steps SET fixes = fixes + 1 WHERE id = ?", ())
+        return self.get(step_id).fixes
+
+    def add_ci_fail(self, step_id):
+        self._update(step_id, "UPDATE steps SET ci_fails = ci_fails + 1 WHERE id = ?", ())
+        return self.get(step_id).ci_fails
+
+    def reset_counters(self, step_id):
+        """Intentos, correcciones y fallos de CI a cero (conserva etapa y coste)."""
+        self._update(step_id, "UPDATE steps SET attempts = 0, fixes = 0, ci_fails = 0 WHERE id = ?", ())
+
+    def phase(self, phase_id):
+        """(estado, url del PR) de la fase, o None si el piloto no ha empezado a trabajar en ella."""
+        row = self._db.execute("SELECT status, pr_url FROM phases WHERE id = ?", (phase_id,)).fetchone()
+        return tuple(row) if row else None
+
+    def set_phase(self, phase_id, status, pr_url=None):
+        if status not in PHASE_STATUSES:
+            raise ValueError(f"estado de fase inválido: {status}")
+        self._db.execute("INSERT OR IGNORE INTO phases (id) VALUES (?)", (phase_id,))
+        self._db.execute("UPDATE phases SET status = ?, pr_url = COALESCE(?, pr_url) WHERE id = ?",
+                         (status, pr_url, phase_id))
+        self._db.commit()
 
     def summary(self):
         by_status = {}
