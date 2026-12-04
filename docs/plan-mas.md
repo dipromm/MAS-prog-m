@@ -147,12 +147,12 @@ Diez hitos, cada uno en una sesión de Claude Code abierta en `MAS-prog-m`, con 
   Prompt: «Escribe mas/timeline.py: lee plan/timeline.md y saca cada paso (id, fase, título, Objetivo, Contexto, Qué hacer, Ficheros, Hecho cuando, Depende de, marca pipeline) a plan/steps/\<id>.md. Resuelve dependencias, detecta ciclos y crea plan/policy.yaml con las clases de la sección Política por paso. Parte también los docs de diseño en plan/ref/ por sección.»
 
   Hecho cuando: salen 64 fichas más las de F0, F0 queda hecha, y `python -m mas next` devuelve F1-1.
-- [ ] **M3 · Runner de Claude**
+- [x] **M3 · Runner de Claude**
 
   Prompt: «Escribe mas/runner.py: lanza claude -p por rol con --model, --max-turns, --output-format json, --plugin-dir plugin, --settings plugin/settings.json, --strict-mcp-config, --allowedTools según el rol y el prompt de plugin/roles/\<rol>.md más la ficha al final. Guarda uso y coste en ledger.csv, aplica un timeout, y si detecta el límite de uso espera hasta la hora de reinicio. Pruébalo con un claude falso en tests/fake\_claude.py.»
 
   Hecho cuando: los tests cubren éxito, timeout, límite de uso y presupuesto superado.
-- [ ] **M4 · Plugin: hooks, skills y roles**
+- [x] **M4 · Plugin: hooks, skills y roles**
 
   Prompt: «Crea plugin/ con los hooks guard.py, protect.py, format.py y stop\_gate.py, las skills step-protocol y review-checklist, los cuatro prompts de rol y settings.json, según la sección Hooks, skills y guardarraíles. Cada hook con tests de comandos permitidos y bloqueados, también con rutas de Windows.»
 
