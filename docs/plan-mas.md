@@ -157,7 +157,7 @@ Diez hitos, cada uno en una sesión de Claude Code abierta en `MAS-prog-m`, con 
   Prompt: «Crea plugin/ con los hooks guard.py, protect.py, format.py y stop\_gate.py, las skills step-protocol y review-checklist, los cuatro prompts de rol y settings.json, según la sección Hooks, skills y guardarraíles. Cada hook con tests de comandos permitidos y bloqueados, también con rutas de Windows.»
 
   Hecho cuando: `git push`, `git reset --hard` y una edición en `data/` se bloquean en los tests, y un `cargo test` normal pasa.
-- [ ] **M5 · Puertas y git**
+- [x] **M5 · Puertas y git**
 
   Prompt: «Escribe mas/gates.py y mas/gitops.py. Puertas: mas-check (formato, lint, tests rápidos), el comando de Hecho cuando de la ficha, y el diff contra la rama de fase (sin skip, xfail ni #\[ignore\] nuevos, sin asserts borrados, sin ficheros protegidos). Git: rama phase/\<fase> y step/\<id>, commit con el formato del repo, push solo de ramas step y phase, PR de fase a main y espera de la CI con gh run watch. Nunca merge a main. Crea bin/mas-test y bin/mas-check, que solo imprimen fallos.»
 
