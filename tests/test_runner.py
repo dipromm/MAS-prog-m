@@ -207,12 +207,25 @@ def test_real_output_fixture_is_parsed(env):
     assert row["cache_read_tokens"] == "17541" and row["cache_creation_tokens"] == "7374"
 
 
-def test_fake_has_the_fields_the_runner_reads_in_real_output():
+def test_fake_has_the_fields_the_runner_reads_in_real_output(tmp_path):
     real = json.loads((FAKE.parent / "fixtures" / "claude_ok.json").read_text(encoding="utf-8"))
     import subprocess, os
+    scen = tmp_path / "scenario.json"
+    scen.write_text(json.dumps([{"mode": "ok"}]), encoding="utf-8")
     fake = json.loads(subprocess.run(
         [sys.executable, str(FAKE)], capture_output=True, text=True, encoding="utf-8",
-        input="", env={**os.environ, "FAKE_CLAUDE_SCENARIO": str(FAKE.parent / "fixtures" / "ok.json")},
+        input="", env={**os.environ, "FAKE_CLAUDE_SCENARIO": str(scen)},
     ).stdout)
     assert set(fake) <= set(real)
     assert set(fake["usage"]) <= set(real["usage"])
+
+
+def test_fake_counter_lives_next_to_the_scenario_not_in_fixtures(tmp_path):
+    """tests/fixtures/ solo tiene ficheros estáticos: el contador del falso va con el guion."""
+    import subprocess, os
+    scen = tmp_path / "scenario.json"
+    scen.write_text(json.dumps([{"mode": "ok"}]), encoding="utf-8")
+    subprocess.run([sys.executable, str(FAKE)], capture_output=True, text=True, encoding="utf-8",
+                   input="", env={**os.environ, "FAKE_CLAUDE_SCENARIO": str(scen)}, check=True)
+    assert (tmp_path / "scenario.n").exists()
+    assert [p.name for p in (FAKE.parent / "fixtures").iterdir()] == ["claude_ok.json"]
