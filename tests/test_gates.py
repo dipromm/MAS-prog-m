@@ -48,38 +48,79 @@ def test_trim_keeps_tail():
     assert gates.trim(text, 5).splitlines() == ["l95", "l96", "l97", "l98", "l99"]
 
 
-# ---------- plan_check ----------
+# ---------- plan_check y herramientas requeridas ----------
+
+def names(steps):
+    return [n for n, _ in steps]
+
 
 def test_plan_check_python_with_ruff(tmp_path):
     write(tmp_path, "pyproject.toml", PYPROJECT + "[tool.ruff]\nline-length = 100\n")
-    steps = gates.plan_check(tmp_path, which=lambda n: n)
-    assert [s[0] for s in steps] == ["formato", "lint", "tests"]
+    steps = gates.plan_check(tmp_path)
+    assert names(steps) == ["formato", "lint", "tests"]
     assert steps[0][1][:3] == ["ruff", "format", "--check"]
     assert steps[2][1][-2:] == ["-m", "fast"]
+    assert [t for t, _ in gates.required_tools(tmp_path)] == ["ruff", "pytest"]
 
 
-def test_plan_check_skips_missing_tools_and_unconfigured_ruff(tmp_path):
-    write(tmp_path, "pyproject.toml", PYPROJECT + "[tool.ruff]\n")
-    assert [s[0] for s in gates.plan_check(tmp_path, which=lambda n: None)] == ["tests"]
-    write(tmp_path, "pyproject.toml", PYPROJECT)
-    assert [s[0] for s in gates.plan_check(tmp_path, which=lambda n: n)] == ["tests"]
+def test_plan_check_only_what_the_project_uses(tmp_path):
+    write(tmp_path, "pyproject.toml", PYPROJECT)  # pytest, sin ruff
+    assert names(gates.plan_check(tmp_path)) == ["tests"]
+    assert [t for t, _ in gates.required_tools(tmp_path)] == ["pytest"]
 
 
 def test_plan_check_without_fast_marker_runs_all(tmp_path):
-    write(tmp_path, "pyproject.toml", "[project]\nname='x'\n")
-    argv = gates.plan_check(tmp_path, which=lambda n: None)[0][1]
+    write(tmp_path, "pyproject.toml", "[tool.pytest.ini_options]\naddopts = '-q'\n")
+    argv = gates.plan_check(tmp_path)[0][1]
     assert "fast" not in argv
 
 
 def test_plan_check_rust(tmp_path):
     write(tmp_path, "Cargo.toml", "[package]\nname='x'\n")
-    steps = gates.plan_check(tmp_path, which=lambda n: n)
+    steps = gates.plan_check(tmp_path)
     assert [s[1][:2] for s in steps] == [["cargo", "fmt"], ["cargo", "clippy"], ["cargo", "test"]]
-    assert gates.plan_check(tmp_path, which=lambda n: None) == []
+    assert [t for t, _ in gates.required_tools(tmp_path)] == ["cargo"]
 
 
-def test_plan_check_empty_project(tmp_path):
+def test_plan_check_empty_project_uses_nothing(tmp_path):
     assert gates.plan_check(tmp_path) == []
+    assert gates.required_tools(tmp_path) == []
+    g = gates.check(tmp_path)
+    assert g.ok and g.skipped
+
+
+def test_required_tools_tests_only_leaves_out_linters(tmp_path):
+    write(tmp_path, "pyproject.toml", PYPROJECT + "[tool.ruff]\n")
+    assert [t for t, _ in gates.required_tools(tmp_path, tests_only=True)] == ["pytest"]
+
+
+@pytest.mark.parametrize("files, tool, motivo", [
+    ({"Cargo.toml": "[package]\nname='x'\n"}, "cargo", "Cargo.toml"),
+    ({"pyproject.toml": PYPROJECT + "[tool.ruff]\n"}, "ruff", "[tool.ruff]"),
+    ({"ruff.toml": "line-length = 100\n"}, "ruff", "ruff.toml"),
+    ({"pyproject.toml": PYPROJECT}, "pytest", "fast"),
+])
+def test_check_fails_when_a_tool_the_project_uses_is_missing(tmp_path, files, tool, motivo):
+    for name, text in files.items():
+        write(tmp_path, name, text)
+    g = gates.check(tmp_path, which=lambda t: None, has_pytest=lambda: False)
+    assert not g.ok and not g.skipped
+    assert f"`{tool}`" in g.output and "no está instalad" in g.output and motivo in g.output
+
+
+def test_check_reports_every_missing_tool_before_running_anything(tmp_path):
+    write(tmp_path, "Cargo.toml", "[package]\nname='x'\n")
+    write(tmp_path, "pyproject.toml", PYPROJECT + "[tool.ruff]\n")
+    g = gates.check(tmp_path, which=lambda t: None, has_pytest=lambda: False)
+    assert all(f"`{t}`" in g.output for t in ("cargo", "ruff", "pytest"))
+
+
+def test_check_with_tools_installed_runs_the_steps(tmp_path):
+    write(tmp_path, "pyproject.toml", PYPROJECT + "[tool.ruff]\n")
+    seen = []
+    g = gates.check(tmp_path, [("lint", OK)], tools=gates.required_tools(tmp_path),
+                    which=lambda t: seen.append(t) or t, has_pytest=lambda: True)
+    assert g.ok and seen == ["ruff"]
 
 
 # ---------- check ----------
@@ -179,6 +220,173 @@ def test_run_done_stops_at_first_failing_command(tmp_path):
 def test_run_done_without_command_is_skipped(tmp_path):
     g = gates.run_done(tmp_path, "La CI está en verde.")
     assert g.ok and g.skipped
+
+
+# ---------- contrato de comprobación (plan.md) ----------
+
+PLAN = """## Tests a escribir
+- test_x: algo
+## Comprobación
+Ejecuta esto:
+```bash
+# comentario
+python -c "print('uno')"
+python -c "print('dos')"
+```
+## Riesgos
+- ninguno
+"""
+
+
+def test_plan_commands_reads_code_block_of_the_section():
+    assert gates.plan_commands(PLAN) == ["python -c \"print('uno')\"", "python -c \"print('dos')\""]
+
+
+def test_plan_commands_ignores_code_blocks_of_other_sections():
+    text = "## Ficheros\n```\npython -c \"pass\"\n```\n## Comprobación\n```\npytest -q\n```\n"
+    assert gates.plan_commands(text) == ["pytest -q"]
+
+
+def test_plan_commands_missing_section_is_none_and_empty_block_is_empty():
+    assert gates.plan_commands("## Riesgos\n- x\n") is None
+    assert gates.plan_commands("## Comprobación\nsin bloque\n") == []
+    assert gates.plan_commands("## Comprobación\n```\n# solo comentario\n```\n") == []
+
+
+def test_plan_commands_accepts_heading_without_accent_and_any_case():
+    assert gates.plan_commands("## comprobacion\n```\npytest\n```\n") == ["pytest"]
+
+
+def test_run_done_runs_the_plan_commands(tmp_path):
+    g = gates.run_done(tmp_path, "La CI en verde.", plan=PLAN)
+    assert g.ok and not g.skipped and not g.fault
+
+
+def test_run_done_plan_commands_win_over_ficha_backticks(tmp_path):
+    ficha = "Sale `python -c \"raise SystemExit(9)\"`."
+    assert gates.run_done(tmp_path, ficha, plan=PLAN).ok
+
+
+def test_run_done_plan_command_failure_is_reported(tmp_path):
+    plan = "## Comprobación\n```\npython -c \"import sys; print('rojo'); sys.exit(4)\"\n```\n"
+    g = gates.run_done(tmp_path, "", plan=plan)
+    assert not g.ok and not g.fault and "sale con 4" in g.output and "rojo" in g.output
+
+
+def test_run_done_missing_section_is_a_planner_fault(tmp_path):
+    ficha = "Sale `python -c \"pass\"`."  # el respaldo NO se usa si hay plan.md sin sección
+    g = gates.run_done(tmp_path, ficha, plan="## Riesgos\n- x\n")
+    assert not g.ok and g.fault == "planner" and "## Comprobación" in g.output
+
+
+def test_run_done_empty_section_is_a_planner_fault(tmp_path):
+    g = gates.run_done(tmp_path, "", plan="## Comprobación\n```\n```\n")
+    assert not g.ok and g.fault == "planner"
+
+
+def test_run_done_forbidden_command_in_plan_is_a_planner_fault(tmp_path):
+    g = gates.run_done(tmp_path, "", plan="## Comprobación\n```\ngit push origin main\n```\n")
+    assert not g.ok and g.fault == "planner" and "git push" in g.output
+
+
+def test_run_done_falls_back_to_ficha_only_without_plan(tmp_path):
+    g = gates.run_done(tmp_path, 'Sale `python -c "print(1)"`.', plan=None)
+    assert g.ok and not g.skipped
+
+
+# ---------- integridad tras roles de solo lectura ----------
+
+def test_integrity_passes_when_nothing_changed(tmp_path):
+    repo = make_repo(tmp_path, {"a.txt": "x\n"})
+    before = gates.snapshot(repo)
+    assert gates.check_integrity(repo, before, "planner").ok
+
+
+def test_integrity_ignores_runs_dir(tmp_path):
+    repo = make_repo(tmp_path, {"a.txt": "x\n"})
+    before = gates.snapshot(repo)
+    write(repo, "runs/F1-1/plan.md", "plan\n")
+    assert gates.check_integrity(repo, before, "reviewer").ok
+
+
+@pytest.mark.parametrize("role", ["planner", "reviewer", "summarizer"])
+def test_integrity_detects_edited_untracked_and_deleted_files(tmp_path, role):
+    repo = make_repo(tmp_path, {"a.txt": "x\n", "b.txt": "y\n"})
+    before = gates.snapshot(repo)
+    write(repo, "a.txt", "cambiado\n")
+    write(repo, "nuevo.txt", "z\n")
+    (repo / "b.txt").unlink()
+    g = gates.check_integrity(repo, before, role)
+    assert not g.ok and all(f in g.output for f in ("a.txt", "nuevo.txt", "b.txt"))
+
+
+def test_integrity_detects_new_commit(tmp_path):
+    repo = make_repo(tmp_path, {"a.txt": "x\n"})
+    before = gates.snapshot(repo)
+    write(repo, "a.txt", "otro\n")
+    git(repo, "commit", "-q", "-am", "feat: cuela un commit")
+    g = gates.check_integrity(repo, before, "summarizer")
+    assert not g.ok and "HEAD" in g.output
+
+
+def test_integrity_detects_branch_switch(tmp_path):
+    repo = make_repo(tmp_path, {"a.txt": "x\n"})
+    before = gates.snapshot(repo)
+    git(repo, "checkout", "-q", "-b", "step/F1-1")  # mismo commit, otra rama
+    g = gates.check_integrity(repo, before, "reviewer")
+    assert not g.ok and "rama" in g.output
+
+
+def test_integrity_runs_lookalike_is_not_ignored(tmp_path):
+    repo = make_repo(tmp_path, {"a.txt": "x\n"})
+    before = gates.snapshot(repo)
+    write(repo, "runs2/x.txt", "x\n")
+    write(repo, "src/runs/x.txt", "x\n")
+    g = gates.check_integrity(repo, before, "planner")
+    assert not g.ok and "runs2" in g.output and "src/runs" in g.output
+
+
+def test_integrity_is_not_applied_to_implementer(tmp_path):
+    repo = make_repo(tmp_path, {"a.txt": "x\n"})
+    before = gates.snapshot(repo)
+    write(repo, "a.txt", "cambiado\n")
+    g = gates.check_integrity(repo, before, "implementer")
+    assert g.ok and g.skipped
+
+
+# ---------- lista de ficheros protegidos: una sola fuente ----------
+
+def _load_protect():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("protect", ROOT / "plugin" / "hooks" / "protect.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_protected_list_has_a_single_source():
+    import json
+    import yaml
+    src = json.loads((ROOT / "plugin" / "protected.json").read_text(encoding="utf-8"))
+    protect = _load_protect()
+    assert gates.load_protected() == src == protect.load_protected()
+    assert gates.PROTECTED == src and protect.PROTECTED == src
+    assert {"data", ".github", "IA_OWL"} <= set(src)
+    cfg = yaml.safe_load((ROOT / "config.yaml").read_text(encoding="utf-8"))
+    assert "protected" not in cfg.get("gates", {})  # no se duplica en config.yaml
+    assert (ROOT / cfg["paths"]["protected"]).resolve() == (ROOT / "plugin" / "protected.json").resolve()
+
+
+def test_gates_uses_the_given_protected_list(tmp_path):
+    repo = make_repo(tmp_path, {"README.md": "x\n"})
+    write(repo, "data/x.json", "{}\n")
+    assert not gates.check_diff(repo, "phase/F1").ok
+    assert gates.check_diff(repo, "phase/F1", protected=["secreto"]).ok
+
+
+def test_protect_hook_cannot_load_a_missing_list(tmp_path):
+    with pytest.raises(OSError):
+        _load_protect().load_protected(tmp_path / "no-existe.json")
 
 
 # ---------- análisis del diff ----------

@@ -1,0 +1,4 @@
+# Los scripts del piloto deben tener LF aunque core.autocrlf=true (shebang en Linux/WSL).
+bin/mas-check text eol=lf
+bin/mas-test text eol=lf
+bin/*.cmd text eol=crlf

@@ -6,6 +6,7 @@ paths:
   db: runs/state.db
   ledger: ledger.csv
   plugin: plugin
+  protected: plugin/protected.json   # única lista de rutas protegidas (protect.py y gates.py)
 models:
   planner: opus
   reviewer: opus
@@ -37,4 +38,3 @@ ci:
   appear_timeout_s: 120     # espera a que aparezca la ejecución de CI tras el push
 gates:
   timeout_s: 900
-  protected: [data, IA_OWL, IA_JSON, mazos/bloomburrow_jsonld, .github]   # igual que plugin/hooks/protect.py

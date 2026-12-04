@@ -10,11 +10,25 @@ import re
 import sys
 from pathlib import Path
 
-PROTECTED = ["data", "IA_OWL", "IA_JSON", "mazos/bloomburrow_jsonld", ".github"]
 PLUGIN = Path(__file__).resolve().parent.parent
+PROTECTED_FILE = PLUGIN / "protected.json"  # única fuente: la lee también mas/gates.py
 RUNS = PLUGIN.parent / "runs"
 WRITE_ONLY_RUNS = {"planner", "reviewer", "summarizer"}  # roles que solo escriben en runs/<paso>/
 STEP_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+
+
+def load_protected(path=PROTECTED_FILE):
+    """Rutas protegidas desde protected.json. Lanza OSError o ValueError si no se pueden leer."""
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    if not isinstance(data, list) or not data or not all(isinstance(x, str) for x in data):
+        raise ValueError(f"{path}: debe ser una lista no vacía de rutas")
+    return data
+
+
+try:
+    PROTECTED = load_protected()
+except (OSError, ValueError):
+    PROTECTED = None  # se bloquea todo en check_path (falla cerrado)
 
 
 def normalize(path):
@@ -54,6 +68,8 @@ def check_path(path, cwd, plugin=PLUGIN, role=None, step=None, runs_root=RUNS):
         return None
     if role in WRITE_ONLY_RUNS:
         return _role_reason(path, cwd, role, step, runs_root)
+    if PROTECTED is None:
+        return "no se pudo leer plugin/protected.json"
     p = path.replace("\\", "/")
     if not (p.startswith("/") or re.match(r"^[A-Za-z]:/", p)):
         p = f"{(cwd or os.getcwd()).replace(chr(92), '/')}/{p}"

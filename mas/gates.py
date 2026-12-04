@@ -3,6 +3,8 @@
 Cada puerta devuelve un `Gate`. Las comprobaciones solo cuentan fallos: si todo
 va bien la salida está vacía. Sirve de motor a `bin/mas-check` y `bin/mas-test`.
 """
+import importlib.util
+import json
 import os
 import re
 import shutil
@@ -15,8 +17,19 @@ from pathlib import Path
 MAX_LINES = 40
 TIMEOUT_S = 900
 
-# Espejo de PROTECTED en plugin/hooks/protect.py (también va en config.yaml: gates.protected).
-PROTECTED = ["data", "IA_OWL", "IA_JSON", "mazos/bloomburrow_jsonld", ".github"]
+ROOT = Path(__file__).resolve().parent.parent
+PROTECTED_FILE = ROOT / "plugin" / "protected.json"  # única fuente; config.yaml: paths.protected
+
+
+def load_protected(path=PROTECTED_FILE):
+    """Rutas protegidas desde plugin/protected.json (la misma lista que lee protect.py)."""
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    if not isinstance(data, list) or not data or not all(isinstance(x, str) for x in data):
+        raise GateError(f"{path}: debe ser una lista no vacía de rutas")
+    return data
+
+
+PROTECTED = load_protected()
 
 _SKIP_RE = re.compile(
     r"pytest\.mark\.(?:skip|skipif|xfail)\b|pytest\.(?:skip|xfail)\s*\(|"
@@ -39,6 +52,7 @@ class Gate:
     ok: bool
     output: str = ""
     skipped: bool = False
+    fault: str = ""  # "planner" si el fallo es del plan.md y no del código
 
 
 def trim(text, max_lines=MAX_LINES):
@@ -61,38 +75,74 @@ def run_cmd(argv, cwd, timeout=TIMEOUT_S, shell=False):
 
 # ---------- mas-check ----------
 
+def _read(repo, name):
+    f = Path(repo) / name
+    return f.read_text(encoding="utf-8") if f.is_file() else ""
+
+
 def _uses_ruff(repo):
-    py = Path(repo) / "pyproject.toml"
-    return (py.is_file() and "[tool.ruff" in py.read_text(encoding="utf-8")) \
-        or (Path(repo) / "ruff.toml").is_file()
+    """Motivo por el que el proyecto usa ruff, o None."""
+    if "[tool.ruff" in _read(repo, "pyproject.toml"):
+        return "[tool.ruff] en pyproject.toml"
+    if (Path(repo) / "ruff.toml").is_file():
+        return "ruff.toml"
+    return None
 
 
-def _pytest_fast_args(repo):
-    py = Path(repo) / "pyproject.toml"
-    text = py.read_text(encoding="utf-8") if py.is_file() else ""
-    return ["-m", "fast"] if re.search(r"^\s*fast\s*:|\"fast:", text, re.M) else []
+def _pytest_fast(repo):
+    return bool(re.search(r"^\s*fast\s*:|\"fast:", _read(repo, "pyproject.toml"), re.M))
 
 
-def plan_check(repo, which=shutil.which, test_args=(), only_fast=True):
-    """Pasos [(nombre, argv)] de mas-check según el proyecto.
+def _uses_pytest(repo):
+    """Motivo por el que el proyecto usa pytest, o None."""
+    if _pytest_fast(repo):
+        return "marcador fast en pyproject.toml"
+    if "[tool.pytest" in _read(repo, "pyproject.toml"):
+        return "[tool.pytest] en pyproject.toml"
+    if (Path(repo) / "pytest.ini").is_file() or "[tool:pytest]" in _read(repo, "setup.cfg"):
+        return "configuración de pytest"
+    if (Path(repo) / "tests").is_dir():
+        return "carpeta tests/"
+    return None
 
-    `only_fast=False` quita el filtro `-m fast`.
-    Python: `ruff format --check` y `ruff check` (si hay configuración ruff y el
-    ejecutable) y `pytest -m fast` (o `pytest` si no hay marcador `fast`).
-    Rust: `cargo fmt --check`, `cargo clippy` y `cargo test`. Lo que no esté instalado se omite.
+
+def required_tools(repo, tests_only=False):
+    """[(herramienta, motivo)] que el proyecto usa y por tanto deben estar instaladas."""
+    repo, tools = Path(repo), []
+    if (repo / "Cargo.toml").is_file():
+        tools.append(("cargo", "Cargo.toml"))
+    reason = None if tests_only else _uses_ruff(repo)
+    if reason:
+        tools.append(("ruff", reason))
+    reason = _uses_pytest(repo)
+    if reason:
+        tools.append(("pytest", reason))
+    return tools
+
+
+def _has_pytest():
+    return importlib.util.find_spec("pytest") is not None
+
+
+def plan_check(repo, test_args=(), only_fast=True):
+    """Pasos [(nombre, argv)] de mas-check, solo de lo que el proyecto usa.
+
+    Rust (Cargo.toml): `cargo fmt --check`, `cargo clippy` y `cargo test`.
+    Python: `ruff format --check` y `ruff check` si hay configuración ruff, y `pytest -m fast`
+    (o `pytest` sin marcador `fast`) si usa pytest. `only_fast=False` quita el filtro `-m fast`.
+    Que las herramientas estén instaladas lo comprueba `check` (si faltan, falla).
     """
     repo = Path(repo)
     steps = []
-    if (repo / "Cargo.toml").is_file() and which("cargo"):
+    if (repo / "Cargo.toml").is_file():
         steps += [("formato", ["cargo", "fmt", "--check"]),
-                  ("lint", ["cargo", "clippy", "--all-targets", "-q", "--", "-D", "warnings"])]
-        steps.append(("tests", ["cargo", "test", "-q", *test_args]))
-    py_project = any((repo / f).is_file() for f in ("pyproject.toml", "pytest.ini", "setup.cfg"))
-    if py_project:
-        if _uses_ruff(repo) and which("ruff"):
-            steps += [("formato", ["ruff", "format", "--check", "-q"]),
-                      ("lint", ["ruff", "check", "-q"])]
-        extra = list(test_args) or (_pytest_fast_args(repo) if only_fast else [])
+                  ("lint", ["cargo", "clippy", "--all-targets", "-q", "--", "-D", "warnings"]),
+                  ("tests", ["cargo", "test", "-q", *test_args])]
+    if _uses_ruff(repo):
+        steps += [("formato", ["ruff", "format", "--check", "-q"]),
+                  ("lint", ["ruff", "check", "-q"])]
+    if _uses_pytest(repo):
+        extra = list(test_args) or (["-m", "fast"] if only_fast and _pytest_fast(repo) else [])
         steps.append(("tests", [sys.executable, "-m", "pytest", "-q", "--tb=short",
                                 "-p", "no:cacheprovider", *extra]))
     return steps
@@ -103,9 +153,25 @@ def _is_ok(name, code):
     return code == 0 or (name == "tests" and code == 5)
 
 
-def check(repo, steps=None, timeout=TIMEOUT_S):
-    """Ejecuta los pasos de mas-check; para en el primero que falla."""
-    steps = plan_check(repo) if steps is None else steps
+def missing_tools(tools, which=shutil.which, has_pytest=_has_pytest):
+    return [(t, why) for t, why in tools
+            if not (has_pytest() if t == "pytest" else which(t))]
+
+
+def check(repo, steps=None, tools=None, timeout=TIMEOUT_S, which=shutil.which, has_pytest=_has_pytest):
+    """Ejecuta mas-check; para en el primer paso que falla.
+
+    Sin `steps` los deduce del proyecto, y entonces también exige sus herramientas: si el
+    proyecto usa cargo, ruff o pytest y no están instalados, la puerta FALLA (no se omite).
+    """
+    if steps is None:
+        steps = plan_check(repo)
+        tools = required_tools(repo) if tools is None else tools
+    missing = missing_tools(tools or [], which, has_pytest)
+    if missing:
+        lines = [f"falta la herramienta `{t}`: el proyecto la usa ({why}) y no está instalada"
+                 for t, why in missing]
+        return Gate("mas-check", False, "\n".join(lines))
     if not steps:
         return Gate("mas-check", True, skipped=True)
     for name, argv in steps:
@@ -131,13 +197,35 @@ def main_test(argv=None, cwd=None):
     """bin/mas-test [args]: todos los tests (o los que digan los args); solo imprime fallos."""
     cwd = cwd or os.getcwd()
     steps = [s for s in plan_check(cwd, test_args=argv or (), only_fast=False) if s[0] == "tests"]
-    return _finish(check(cwd, steps))
+    return _finish(check(cwd, steps, required_tools(cwd, tests_only=True)))
 
 
-# ---------- comando de «Hecho cuando» ----------
+# ---------- comprobación del paso: plan.md y, de respaldo, la ficha ----------
+
+_COMPROBACION_RE = re.compile(r"^##\s+comprobaci[oó]n\s*$", re.I | re.M)
+_FENCE_RE = re.compile(r"^```[^\n]*\n(.*?)^```", re.S | re.M)
+
+
+def plan_commands(plan):
+    """Comandos del bloque de código de «## Comprobación» de plan.md.
+
+    None si la sección no existe; [] si existe pero sin comandos. Un comando por línea;
+    se ignoran líneas vacías y comentarios (#).
+    """
+    m = _COMPROBACION_RE.search(plan or "")
+    if not m:
+        return None
+    rest = plan[m.end():]
+    nxt = re.search(r"^##\s", rest, re.M)
+    section = rest[:nxt.start()] if nxt else rest
+    cmds = []
+    for block in _FENCE_RE.findall(section):
+        cmds += [l.strip() for l in block.splitlines() if l.strip() and not l.strip().startswith("#")]
+    return cmds
+
 
 def done_commands(hecho_cuando):
-    """Comandos ejecutables citados en el texto de «Hecho cuando» (en el orden del texto)."""
+    """Respaldo: comandos entre backticks en «Hecho cuando» de la ficha, en orden."""
     out = []
     for m in _CODE_RE.finditer(hecho_cuando or ""):
         cmd = m.group(1).strip()
@@ -146,16 +234,82 @@ def done_commands(hecho_cuando):
     return out
 
 
-def run_done(repo, hecho_cuando, timeout=TIMEOUT_S):
-    """Ejecuta los comandos de «Hecho cuando». Sin comandos, la puerta se omite (decide el revisor)."""
-    cmds = done_commands(hecho_cuando)
-    if not cmds:
-        return Gate("hecho-cuando", True, "la ficha no cita ningún comando", skipped=True)
+def _planner_fault(msg):
+    return Gate("hecho-cuando", False, msg, fault="planner")
+
+
+def run_done(repo, hecho_cuando, plan=None, timeout=TIMEOUT_S):
+    """Ejecuta los comandos que demuestran el «Hecho cuando».
+
+    Con `plan` (texto de plan.md) manda su «## Comprobación»; si falta, está vacía o trae un
+    comando prohibido, es un fallo del planificador (`fault="planner"`) y no se usa la ficha.
+    Sin `plan` (no hubo planificador) se usan los backticks de la ficha, y si no hay ninguno
+    la puerta se omite (decide el revisor).
+    """
+    if plan is not None:
+        cmds = plan_commands(plan)
+        if cmds is None:
+            return _planner_fault("plan.md no tiene la sección `## Comprobación`")
+        if not cmds:
+            return _planner_fault("la sección `## Comprobación` de plan.md no trae ningún comando")
+        bad = [c for c in cmds if _FORBIDDEN_RE.search(c)]
+        if bad:
+            return _planner_fault(f"comando prohibido en `## Comprobación`: {bad[0]}")
+    else:
+        cmds = done_commands(hecho_cuando)
+        if not cmds:
+            return Gate("hecho-cuando", True, "la ficha no cita ningún comando", skipped=True)
     for cmd in cmds:
         code, out = run_cmd(cmd, repo, timeout, shell=True)
         if code != 0:
             return Gate("hecho-cuando", False, f"`{cmd}` sale con {code}\n{trim(out)}")
     return Gate("hecho-cuando", True)
+
+
+# ---------- integridad tras roles de solo lectura ----------
+
+READ_ONLY_ROLES = {"planner", "reviewer", "summarizer"}
+IGNORED_DIR = "runs"  # lo único que puede aparecer en el árbol tras un rol de solo lectura
+
+
+@dataclass(frozen=True)
+class Snapshot:
+    branch: str
+    head: str
+
+
+def _git_out(repo, *args):
+    code, out = run_cmd(["git", *args], repo, 60)
+    if code != 0:
+        raise GateError(f"git {' '.join(args)} falló: {out}")
+    return out
+
+
+def snapshot(repo):
+    """Rama y HEAD actuales, para comparar tras un rol de solo lectura."""
+    return Snapshot(_git_out(repo, "rev-parse", "--abbrev-ref", "HEAD").strip(),
+                    _git_out(repo, "rev-parse", "HEAD").strip())
+
+
+def check_integrity(repo, before, role):
+    """Tras planner, reviewer o summarizer: mismo HEAD y rama, árbol limpio salvo runs/."""
+    if role not in READ_ONLY_ROLES:
+        return Gate("integridad", True, f"el rol {role} puede escribir", skipped=True)
+    now = snapshot(repo)
+    problems = []
+    if now.branch != before.branch:
+        problems.append(f"cambió la rama: {before.branch} -> {now.branch}")
+    if now.head != before.head:
+        problems.append(f"cambió HEAD: {before.head[:8]} -> {now.head[:8]}")
+    status = _git_out(repo, "status", "--porcelain", "-uall")
+    for line in status.splitlines():
+        # run_cmd recorta la salida: la primera línea puede perder el espacio inicial de " M x".
+        path = line.strip().split(None, 1)[-1].split(" -> ")[-1].strip('"').replace("\\", "/")
+        if not path.startswith(IGNORED_DIR + "/"):
+            problems.append(f"árbol modificado: {line.strip()}")
+    if problems:
+        return Gate("integridad", False, f"el rol {role} tocó el repo:\n" + "\n".join(problems))
+    return Gate("integridad", True)
 
 
 # ---------- diff contra la rama de fase ----------

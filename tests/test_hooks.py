@@ -296,3 +296,10 @@ def test_cargo_test_passes_every_hook_gate():
     assert guard.check_command("cargo test") is None
     assert guard.check_command("cargo test -p engine --lib") is None
     assert protect.check_path("crates/engine/tests/it.rs", CWD_WIN) is None
+
+
+def test_protect_fails_closed_without_protected_json(monkeypatch):
+    protect = load("protect")
+    monkeypatch.setattr(protect, "PROTECTED", None)
+    reason = protect.check_path("src/x.py", "/repo")
+    assert reason and "protected.json" in reason

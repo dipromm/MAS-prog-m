@@ -87,3 +87,10 @@ def test_roles_that_write_files_can_write():
     cfg = yaml.safe_load((ROOT / "config.yaml").read_text(encoding="utf-8"))
     for role in ("planner", "reviewer", "implementer"):
         assert "Write" in cfg["tools"][role], role
+
+
+def test_planner_requires_comprobacion_section_with_code_block():
+    text = (ROOT / "plugin" / "roles" / "planner.md").read_text(encoding="utf-8")
+    assert "## Comprobación" in text
+    assert "bloque de código" in text and "Hecho cuando" in text
+    assert "mas/gates.py" in text or "las puertas" in text
