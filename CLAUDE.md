@@ -16,12 +16,15 @@ por Telegram. Diseño completo: `docs/plan-mas.md` (sección "Estructura").
 - `mas/cli.py` — CLI (argparse): `status` ahora; `run|step|pause|resume` después
 - `mas/state.py` — estado por paso en SQLite: estado, intentos, coste
 - `config.yaml` — rutas, modelos, presupuestos
-- `plan/` — timeline y políticas; `runs/` y `ledger.csv` no se versionan
+- `plan/` — timeline y `policy.yaml` (versionados, `policy.yaml` se edita a mano)
+- `plan/steps/` y `plan/ref/` son derivados: se regeneran con `python -m mas sync`
+- `runs/` y `ledger.csv` no se versionan
 - `tests/` — pytest
 
 ## Convenciones
 
 - Python 3.13, dependencias mínimas (hoy solo pyyaml).
+- Todo `open`/`read_text`/`write_text` con `encoding="utf-8"` explícito (lo vigila un test).
 - Test primero: escribe el test, míralo fallar, implementa.
 - NUNCA llamar al `claude` real en los tests: usar `tests/fake_claude.py`.
 - Nunca tocar `main` ni hacer merge: lo fusiona el usuario.

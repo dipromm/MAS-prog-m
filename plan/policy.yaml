@@ -1,0 +1,15 @@
+# Clase de cada paso. Lo que no aparezca aquí es `auto`.
+default: auto
+classes:
+  auto:
+    description: Lo hace entero y solo avisa al terminar la fase
+    steps: []
+  critical:
+    description: Enseña el plan y espera el OK antes de implementar
+    steps: [F2-2, F3-3, F3-14, F7-5, F8-1]
+  training:
+    description: Prepara y comprueba el entreno; pide OK para lanzarlo y vigila las métricas
+    steps: [F4-7, F5-3, F5-4, F5-5, F5-6, F5-7, F6-4, F9-3]
+  manual:
+    description: Se salta el paso, manda la ficha y espera a que se marque hecho
+    steps: [F1-0, F5-1, F5-2, F10-4]

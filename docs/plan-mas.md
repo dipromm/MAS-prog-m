@@ -142,7 +142,7 @@ Diez hitos, cada uno en una sesión de Claude Code abierta en `MAS-prog-m`, con 
   Prompt: «Lee la sección Estructura de MAS-prog-m de este plan (abajo). Crea CLAUDE.md de menos de 80 líneas (qué es, comandos, convenciones: Python 3.13, pytest, test primero, nunca llamar al claude real en los tests), pyproject.toml, config.yaml y el paquete mas/ con cli.py y state.py (SQLite: paso, estado, intentos, coste).»
 
   Hecho cuando: `python -m mas status` funciona con la base vacía y `pytest` está en verde.
-- [ ] **M2 · Parser del timeline y política**
+- [x] **M2 · Parser del timeline y política**
 
   Prompt: «Escribe mas/timeline.py: lee plan/timeline.md y saca cada paso (id, fase, título, Objetivo, Contexto, Qué hacer, Ficheros, Hecho cuando, Depende de, marca pipeline) a plan/steps/\<id>.md. Resuelve dependencias, detecta ciclos y crea plan/policy.yaml con las clases de la sección Política por paso. Parte también los docs de diseño en plan/ref/ por sección.»
 
