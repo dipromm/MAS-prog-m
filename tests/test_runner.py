@@ -350,3 +350,10 @@ def test_session_gets_the_runs_folder_from_config(env):
     env.scenario({"mode": "ok"})
     env.make().run("implementer", "x", step="F1-1")
     assert env.calls()[0]["runs"] == str(env.root / "runs-ensayo")
+
+
+def test_allow_protected_paths_go_to_the_session_environment_only_when_given(env):
+    env.scenario({"mode": "ok"})
+    env.make().run("implementer", "x", step="F1-1")
+    env.make().run("implementer", "x", step="F1-1", allow_protected=["data/", ".github/workflows/"])
+    assert [c["allow"] for c in env.calls()] == [None, "data/,.github/workflows/"]

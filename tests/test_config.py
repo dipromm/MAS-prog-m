@@ -71,3 +71,10 @@ def test_sandbox_config_has_the_same_keys_and_never_targets_magic(cfg):
     assert sb["ci"]["enabled"] is True and sb["git"]["remote"] == "origin"
     for k in ("db", "runs", "ledger"):
         assert sb["paths"][k] != cfg["paths"][k]
+
+
+def test_real_config_targets_the_real_repo_with_its_own_venv_and_ci(cfg):
+    assert cfg["paths"]["target"] == "~/magic" and cfg["paths"]["target_venv"] == "~/magic/.venv"
+    assert cfg["ci"]["enabled"] is True
+    assert "ensayo" not in str(cfg["paths"]) and "sandbox" not in str(cfg["paths"])
+    assert cfg["git"]["remote"] == "origin" and cfg["git"]["main"] == "main"

@@ -338,18 +338,19 @@ def _norm(path):
     return path.replace("\\", "/").strip("/").lower()
 
 
-def protected_touched(paths, protected=PROTECTED):
-    """Rutas de `paths` que caen dentro de una ruta protegida."""
+def protected_touched(paths, protected=PROTECTED, allow=()):
+    """Rutas de `paths` que caen dentro de una ruta protegida, salvo las que `allow` permite."""
     prot = [_norm(p) for p in protected]
+    ok = [_norm(a) for a in allow]
     hits = []
     for p in paths:
         n = _norm(p)
-        if any(n == q or n.startswith(q + "/") for q in prot):
+        if any(n == q or n.startswith(q + "/") for q in prot) and not any(n == a or n.startswith(a + "/") for a in ok):
             hits.append(p)
     return hits
 
 
-def analyze_diff(diff, protected=PROTECTED):
+def analyze_diff(diff, protected=PROTECTED, allow=()):
     """Problemas de un diff unificado: skip/xfail/ignore nuevos, asserts borrados, protegidos.
 
     Los asserts se cuentan por fichero: es problema si se quitan más de los que se añaden
@@ -384,12 +385,12 @@ def analyze_diff(diff, protected=PROTECTED):
     for f, n in removed.items():
         if n > added.get(f, 0):
             problems.append(f"asserts borrados en {f}: {n - added.get(f, 0)}")
-    for p in sorted(set(protected_touched(files, protected))):
+    for p in sorted(set(protected_touched(files, protected, allow))):
         problems.append(f"fichero protegido modificado: {p}")
     return problems
 
 
-def check_diff(repo, base, protected=PROTECTED, timeout=120):
+def check_diff(repo, base, protected=PROTECTED, timeout=120, allow=()):
     """Compara el árbol de trabajo con `base` (la rama de fase). Ver `analyze_diff`.
 
     Marca los ficheros nuevos con `git add -N` para que entren en el diff; no hace commit.
@@ -404,7 +405,7 @@ def check_diff(repo, base, protected=PROTECTED, timeout=120):
     # run_cmd junta stderr; en un diff correcto está vacío salvo avisos de saltos de línea.
     diff = "\n".join(l for l in diff.splitlines() if not l.startswith("warning:"))
     # Renombres: con -M `--- a/x` / `+++ b/y` cubren ambos nombres; los borrados quedan como a/x.
-    problems = analyze_diff(diff, protected)
+    problems = analyze_diff(diff, protected, allow)
     if problems:
         return Gate("diff", False, "\n".join(problems))
     return Gate("diff", True)

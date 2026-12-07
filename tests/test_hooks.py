@@ -315,3 +315,38 @@ def test_protect_cli_honours_mas_runs_for_a_custom_runs_folder(runs):
     other = {**ok, "tool_input": {"file_path": str(runs / "mas" / "runs" / "F1-2" / "plan.md")}}
     assert run_hook("protect", ok, env=env).returncode == 0
     assert run_hook("protect", other, env=env).returncode == 2
+
+
+def check_allow(runs, path, allow, role="implementer"):
+    return load("protect").check_path(str(path), str(runs / "magic"), role=role, step="F1-1",
+                                      runs_root=runs / "mas" / "runs", allow=allow)
+
+
+def test_protected_paths_stay_blocked_for_the_implementer_without_an_allowance(runs):
+    assert check_allow(runs, runs / "magic" / "data" / "x.json", ())
+    assert check_allow(runs, runs / "magic" / ".github" / "workflows" / "ci.yml", ())
+
+
+def test_allowance_opens_only_the_listed_paths(runs):
+    allow = (".github/workflows/",)
+    assert check_allow(runs, runs / "magic" / ".github" / "workflows" / "ci.yml", allow) is None
+    assert check_allow(runs, runs / "magic" / ".github" / "CODEOWNERS", allow)       # el resto de .github sigue cerrado
+    assert check_allow(runs, runs / "magic" / "data" / "x.json", allow)
+    assert check_allow(runs, runs / "magic" / "src" / "lib.rs", allow) is None
+
+
+def test_allowance_does_not_open_the_plugin_or_other_roles(runs):
+    plugin = Path(__file__).resolve().parent.parent / "plugin"
+    assert check_allow(runs, plugin / "settings.json", ("data/", "plugin/"))
+    assert check_allow(runs, runs / "magic" / "data" / "x.json", ("data/",), role="planner")
+
+
+def test_protect_cli_reads_the_allowance_from_the_environment(runs):
+    import os
+    payload = {"tool_name": "Write", "cwd": str(runs / "magic"),
+               "tool_input": {"file_path": str(runs / "magic" / "IA_OWL" / "x.rdf")}}
+    env = {**os.environ, "MAS_ROLE": "implementer", "MAS_STEP": "F7-5"}
+    env.pop("MAS_ALLOW_PROTECTED", None)
+    assert run_hook("protect", payload, env=env).returncode == 2
+    env["MAS_ALLOW_PROTECTED"] = "IA_OWL/,IA_JSON/"
+    assert run_hook("protect", payload, env=env).returncode == 0

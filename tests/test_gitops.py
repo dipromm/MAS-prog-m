@@ -297,3 +297,23 @@ def test_diff_stat_against_phase_branch(env):
     edit(env)
     env.ops.commit("feat: b")
     assert "b.txt" in env.ops.diff_stat("phase/F1")
+
+
+def test_failed_run_with_no_jobs_is_a_workflow_error_not_a_test_failure(env):
+    env.fake.watch_code = 1
+    env.fake.job_count = 0
+    res = env.ops.wait_ci("phase/F1")
+    assert not res.ok and res.workflow_error and not res.missing
+    assert "workflow" in res.output.lower()
+
+
+def test_failed_run_with_jobs_is_a_normal_failure(env):
+    env.fake.watch_code = 1
+    env.fake.job_count = 2
+    res = env.ops.wait_ci("phase/F1")
+    assert not res.ok and not res.workflow_error
+
+
+def test_green_run_does_not_ask_for_its_jobs(env):
+    assert env.ops.wait_ci("phase/F1").ok
+    assert not any(c[1:3] == ["run", "view"] for c in env.fake.calls)

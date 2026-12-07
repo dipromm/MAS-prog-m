@@ -177,7 +177,7 @@ Diez hitos, cada uno en una sesión de Claude Code abierta en `MAS-prog-m`, con 
   Prompt: «El runner gasta primero los créditos de la API (`MAS_ANTHROPIC_API_KEY` de `.env`, solo al proceso de claude) y, si el saldo se agota, relanza la misma sesión con la suscripción y avisa; `/credit on` reactiva la clave. El ledger anota `paid_with`.»
 
   Hecho cuando: con el claude falso el error de saldo cambia a la suscripción sin intervención, y en real una sesión sale por la API y el ledger anota `api`.
-- [ ] **M8 · Ensayo**
+- [x] **M8 · Ensayo**
 
   Primero en seco, sobre una copia de magic (`git worktree add ../magic-ensayo`): F1-2 de principio a fin con el claude real. Mira `ledger.csv` y ajusta presupuestos, `--max-turns` y prompts de rol. Luego en real, vigilado, F1-1 a F1-5. Después, sin vigilar.
 

@@ -195,11 +195,12 @@ def world(tmp_path, monkeypatch, request):
         return Runner(cfg, root, claude_cmd=[sys.executable, str(FAKE)], sleep=lambda s: None,
                       now=lambda: datetime(2026, 12, 4, 10, 0, 0))
 
-    def loop(steps=THREE, runner=None):
+    def loop(steps=THREE, runner=None, allow=None):
         parsed = timeline.parse(timeline_text(steps))
         timeline.sync_state(w.state, parsed)
         ops = GitOps(target, run=w.gh, sleep=w.sleeps.append, poll_s=1, appear_timeout_s=2)
-        lp = Loop(cfg, root, parsed, w.classes, w.state, runner or make_runner(), ops, w.channel)
+        lp = Loop(cfg, root, parsed, w.classes, w.state, runner or make_runner(), ops, w.channel,
+                  allow_protected=allow)
         w.channel.attach(lp)
         return lp
 
@@ -1117,3 +1118,62 @@ def test_stop_request_halts_a_running_phase_between_stages(world):
     world.channel.on_pump = lambda n: setattr(world.channel, "stop", n >= 5)  # tras planificar e implementar
     assert world.loop().run() == "paused"
     assert 0 < len(world.roles()) < 9
+
+
+def test_workflow_error_in_ci_blocks_at_once_and_warns_without_retrying(world):
+    world.gh.watch_codes = [1]
+    world.gh.job_count = 0
+    assert world.loop(THREE[:1]).run() == "blocked"
+    s = world.state.get("F1-1")
+    assert s.ci_fails == 0 and world.roles().count("implementer") == 1  # no se reintenta ni se resume
+    assert "summarizer" not in world.roles()
+    assert any("workflow" in n.lower() and "F1-1" in n and "tests" in n.lower() for n in world.channel.notes)
+    assert "workflow" in (world.root / "runs" / "F1-1" / "log.md").read_text(encoding="utf-8").lower()
+
+
+# ---------- allow_protected: rutas protegidas permitidas en un paso ----------
+
+PROTECTED_WRITE = {"actions": [write_action("data/nuevo.json", "{}\n"), write_action("mod_{step}.py", "X = 1\n"),
+                               write_action("tests/test_{step}.py", GOOD_TEST)]}
+OTHER_PROTECTED_WRITE = {"actions": [write_action("data/nuevo.json", "{}\n"), write_action("IA_OWL/x.rdf", "x\n"),
+                                     write_action("mod_{step}.py", "X = 1\n"),
+                                     write_action("tests/test_{step}.py", GOOD_TEST)]}
+
+
+def test_protected_path_is_blocked_by_default(world):
+    world.scenario(implementer=[PROTECTED_WRITE])
+    assert world.loop(THREE[:1]).run() == "blocked"
+    assert any("protegido" in (world.root / "runs" / "F1-1" / "log.md").read_text(encoding="utf-8") for _ in [0])
+
+
+def test_allowed_protected_path_passes_the_diff_gate(world):
+    world.scenario(implementer=[PROTECTED_WRITE])
+    assert world.loop(THREE[:1], allow={"F1-1": ["data/"]}).run() == "done"
+
+
+def test_only_the_allowed_protected_paths_can_be_touched(world):
+    world.scenario(implementer=[OTHER_PROTECTED_WRITE])
+    assert world.loop(THREE[:1], allow={"F1-1": ["data/"]}).run() == "blocked"
+    log = (world.root / "runs" / "F1-1" / "log.md").read_text(encoding="utf-8")
+    assert "IA_OWL" in log and "data/nuevo.json" not in log.split("protegido modificado: ")[-1]
+
+
+def test_allow_protected_makes_the_step_critical_and_asks_for_the_plan_ok(world):
+    world.scenario(implementer=[PROTECTED_WRITE])
+    assert world.loop(THREE[:1], allow={"F1-1": ["data/"]}).run() == "done"
+    assert [s for s, _ in world.channel.approvals] == ["F1-1"]  # enseña el plan y espera el OK
+
+
+def test_allow_protected_with_a_rejected_plan_blocks(world):
+    world.channel.approve_with = [False]
+    assert world.loop(THREE[:1], allow={"F1-1": ["data/"]}).run() == "blocked"
+    assert world.roles() == ["planner"]
+
+
+def test_allowance_reaches_only_the_implementer_session_and_is_told_to_the_agents(world):
+    world.scenario(implementer=[PROTECTED_WRITE])
+    assert world.loop(THREE[:1], allow={"F1-1": ["data/"]}).run() == "done"
+    calls = {c["env"]["MAS_ROLE"]: c for c in world.calls()}
+    assert calls["implementer"]["allow"] == "data/" and calls["planner"]["allow"] in (None, "")
+    assert calls["reviewer"]["allow"] in (None, "")
+    assert "data/" in calls["planner"]["stdin"] and "data/" in calls["implementer"]["stdin"]

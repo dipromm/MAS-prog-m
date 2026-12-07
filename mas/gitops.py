@@ -26,6 +26,7 @@ class CIResult:
     ok: bool
     output: str
     missing: bool = False  # no apareció ninguna ejecución (no es lo mismo que fallar)
+    workflow_error: bool = False  # la ejecución falló sin llegar a arrancar ningún trabajo: error del propio workflow
 
 
 def _run(argv, cwd):
@@ -195,4 +196,13 @@ class GitOps:
             run_id = self._latest_run(branch)
         r = self._gh("run", "watch", run_id, "--exit-status", "--interval", str(self.poll_s),
                      check=False)
+        if r.returncode != 0 and self._no_jobs(run_id):
+            return CIResult(False, "El workflow de CI no llegó a arrancar ningún trabajo (fallo en 0 s, «workflow "
+                                   "file issue»): el error está en el propio fichero de .github/workflows/, no en "
+                                   f"los tests. Ejecución {run_id}.", workflow_error=True)
         return CIResult(r.returncode == 0, f"{r.stdout}\n{r.stderr}".strip())
+
+    def _no_jobs(self, run_id):
+        """¿La ejecución terminó sin ningún trabajo? Eso es un error del workflow, no un fallo de tests."""
+        r = self._gh("run", "view", run_id, "--json", "jobs", "--jq", ".jobs | length", check=False)
+        return r.returncode == 0 and r.stdout.strip() == "0"

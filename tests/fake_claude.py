@@ -52,7 +52,8 @@ def main():
             env = {k: os.environ.get(k) for k in ("MAS_ROLE", "MAS_STEP")}
             f.write(json.dumps({"argv": argv, "stdin": stdin, "env": env,
                                 "api_key": os.environ.get("ANTHROPIC_API_KEY"),
-                                "runs": os.environ.get("MAS_RUNS")}) + "\n")
+                                "runs": os.environ.get("MAS_RUNS"),
+                                "allow": os.environ.get("MAS_ALLOW_PROTECTED")}) + "\n")
     scen = Path(os.environ["FAKE_CLAUDE_SCENARIO"])
     data = json.loads(scen.read_text(encoding="utf-8"))
     counter = scen.with_suffix(".n")

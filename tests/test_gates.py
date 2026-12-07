@@ -504,3 +504,16 @@ def test_pytest_presence_is_checked_in_the_target_python(monkeypatch):
     assert gates._has_pytest() is True
     monkeypatch.setenv("MAS_TARGET_PYTHON", sys.executable + "-no-existe")
     assert gates._has_pytest() is False
+
+
+def test_protected_touched_excuses_the_allowed_paths_only():
+    paths = [".github/workflows/ci.yml", ".github/CODEOWNERS", "data/x.json", "src/a.py"]
+    assert gates.protected_touched(paths, ["data", ".github"]) == paths[:3]
+    assert gates.protected_touched(paths, ["data", ".github"], allow=[".github/workflows/"]) == paths[1:3]
+    assert gates.protected_touched(paths, ["data", ".github"], allow=["data/", ".github"]) == []
+
+
+def test_analyze_diff_reports_protected_files_unless_allowed():
+    diff = ("diff --git a/data/x.json b/data/x.json\n--- a/data/x.json\n+++ b/data/x.json\n@@ -1 +1 @@\n-a\n+b\n")
+    assert gates.analyze_diff(diff, ["data"]) == ["fichero protegido modificado: data/x.json"]
+    assert gates.analyze_diff(diff, ["data"], allow=["data/"]) == []

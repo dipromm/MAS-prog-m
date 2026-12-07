@@ -13,3 +13,8 @@ classes:
   manual:
     description: Se salta el paso, manda la ficha y espera a que se marque hecho
     steps: [F1-0, F5-1, F5-2, F10-4]
+# Rutas protegidas (plugin/protected.json) que un paso puede tocar, y solo esas. Un paso con
+# excepciones pasa a critical: te enseña el plan y espera tu OK.
+allow_protected:
+  F2-3: [.github/workflows/]
+  F7-5: [IA_OWL/, IA_JSON/]

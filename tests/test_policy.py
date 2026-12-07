@@ -54,3 +54,57 @@ def test_every_id_exists_in_real_timeline(tmp_path):
     policy.check_ids(policy.load(f), ids)
     with pytest.raises(policy.PolicyError, match="F99-1"):
         policy.check_ids({"F99-1": "manual"}, ids)
+
+
+PROTECTED = ["data", "IA_OWL", "IA_JSON", "mazos/bloomburrow_jsonld", ".github"]
+
+
+def write_policy(tmp_path, body):
+    f = tmp_path / "p.yaml"
+    f.write_text(body, encoding="utf-8")
+    return f
+
+
+def test_default_allowances_and_they_are_written_to_a_new_policy(tmp_path):
+    assert policy.DEFAULT_ALLOW == {"F2-3": [".github/workflows/"], "F7-5": ["IA_OWL/", "IA_JSON/"]}
+    f = tmp_path / "policy.yaml"
+    policy.write_default(f)
+    assert policy.load_allow(f, PROTECTED) == policy.DEFAULT_ALLOW
+
+
+def test_the_real_policy_file_allows_exactly_those_paths():
+    f = Path(__file__).resolve().parent.parent / "plan" / "policy.yaml"
+    steps = tl.parse(PLAN.read_text(encoding="utf-8"))
+    allow = policy.load_allow(f, PROTECTED)
+    assert allow == {"F2-3": [".github/workflows/"], "F7-5": ["IA_OWL/", "IA_JSON/"]}
+    policy.check_ids(allow, {s.id for s in steps})
+    assert policy.class_of(policy.load(f), "F7-5") == "critical"  # F2-3 pasa a critical por tener excepciones
+
+
+def test_no_allow_protected_section_means_no_exceptions(tmp_path):
+    f = write_policy(tmp_path, "classes:\n  auto: {}\n")
+    assert policy.load_allow(f, PROTECTED) == {}
+
+
+def test_allow_rejects_paths_that_are_not_protected(tmp_path):
+    f = write_policy(tmp_path, "allow_protected:\n  F1-1: [src/]\n")
+    with pytest.raises(policy.PolicyError, match="src/"):
+        policy.load_allow(f, PROTECTED)
+
+
+def test_allow_rejects_bad_shapes(tmp_path):
+    for body in ("allow_protected:\n  F1-1: data/\n", "allow_protected: [F1-1]\n", "allow_protected:\n  F1-1: []\n"):
+        with pytest.raises(policy.PolicyError):
+            policy.load_allow(write_policy(tmp_path, body), PROTECTED)
+
+
+def test_allow_is_incompatible_with_manual_steps(tmp_path):
+    f = write_policy(tmp_path, "classes:\n  manual:\n    steps: [F1-1]\nallow_protected:\n  F1-1: [data/]\n")
+    with pytest.raises(policy.PolicyError, match="manual"):
+        policy.check_allow(policy.load(f), policy.load_allow(f, PROTECTED))
+
+
+def test_allow_implies_critical_unless_it_is_already_demanding():
+    assert policy.effective_class({}, {"F2-3": ["data/"]}, "F2-3") == "critical"
+    assert policy.effective_class({"F2-3": "training"}, {"F2-3": ["data/"]}, "F2-3") == "training"
+    assert policy.effective_class({}, {}, "F2-3") == "auto"

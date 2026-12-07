@@ -100,8 +100,9 @@ def decisions_of(plan):
 
 
 class Loop:
-    def __init__(self, cfg, root, steps, classes, state, runner, ops, channel):
+    def __init__(self, cfg, root, steps, classes, state, runner, ops, channel, allow_protected=None):
         self.cfg, self.root, self.steps, self.classes = cfg, Path(root), steps, classes
+        self.allow = {k: list(v) for k, v in (allow_protected or {}).items()}  # rutas protegidas permitidas por paso
         self.state, self.runner, self.ops, self.channel = state, runner, ops, channel
         self.by_id = {s.id: s for s in steps}
         lc = cfg.get("loop", {})
@@ -132,7 +133,7 @@ class Loop:
         return (self.runs / step.id).resolve()
 
     def _cls(self, step):
-        return policy.class_of(self.classes, step.id)
+        return policy.effective_class(self.classes, self.allow, step.id)
 
     def _status(self, step_id):
         return self.state.get(step_id).status
@@ -164,6 +165,9 @@ class Loop:
     def _extra(self, step, *files):
         d = self.runs_dir(step)
         parts = []
+        if step.id in self.allow:
+            parts.append("## Rutas protegidas que SÍ se pueden tocar en este paso (y solo estas)\n"
+                         + "\n".join(f"- {p}" for p in self.allow[step.id]))
         for name, title in files:
             text = _read(d / name).strip()
             if text:
@@ -175,8 +179,9 @@ class Loop:
         remaining = self.step_usd - self.state.get(step.id).cost
         if remaining <= 0:
             self._block(step, f"presupuesto del paso agotado (${self.step_usd:.2f})")
+        extra = {"allow_protected": self.allow[step.id]} if role == "implementer" and step.id in self.allow else {}
         try:
-            res = self.runner.run(role, card, step.id, budget_usd=remaining)
+            res = self.runner.run(role, card, step.id, budget_usd=remaining, **extra)
         except BudgetExceeded as e:
             self.state.add_cost(step.id, e.cost)
             self._block(step, f"presupuesto superado en {role}: {e}")
@@ -471,7 +476,8 @@ class Loop:
     def _stage_gates(self, step):
         d = self.runs_dir(step)
         t = self.gate_timeout
-        results = [gates.check_diff(self.target, phase_branch(step.phase), timeout=min(t, 120))]
+        results = [gates.check_diff(self.target, phase_branch(step.phase), timeout=min(t, 120),
+                                    allow=self.allow.get(step.id, ()))]
         if results[0].ok:
             results.append(gates.check(self.target, timeout=t))
         if results[-1].ok:
@@ -506,7 +512,8 @@ class Loop:
         base = phase_branch(step.phase)
         before = gates.snapshot(self.target)
         decided = decisions_section(_read(d / "plan.md"))
-        extra = (f"Rama base: {base}. Mira el cambio con `git diff {base}`.\n\n"
+        extra = (f"{self._extra(step)}\n\n" if step.id in self.allow else "")
+        extra += (f"Rama base: {base}. Mira el cambio con `git diff {base}`.\n\n"
                  f"Resumen del diff:\n{self.ops.diff_stat(base)}\n\n"
                  f"Puertas del orquestador:\n{_read(d / 'gates.txt').strip()}")
         if decided:
@@ -574,6 +581,9 @@ class Loop:
         res = self.ops.wait_ci(branch)
         if res.ok:
             return "finish"
+        if res.workflow_error:  # no son los tests: reintentar no arregla un workflow roto
+            self._block(step, "la CI no llegó a arrancar: el workflow tiene un error propio (no son los tests). "
+                              "Arregla el fichero de .github/workflows/ y usa /retry. No reintento. " + res.output)
         fails = self.state.add_ci_fail(step.id)
         why = res.output if res.missing else self._summarize(step, res.output)
         if fails >= self.max_ci_failures:

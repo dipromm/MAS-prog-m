@@ -6,7 +6,7 @@ from pathlib import Path
 
 import yaml
 
-from mas import paths, policy, ref, report, telegram, timeline
+from mas import gates, paths, policy, ref, report, telegram, timeline
 from mas.channel import ConsoleChannel
 from mas.gitops import GitOps
 from mas.loop import DONE, Loop, run_with_idle
@@ -63,10 +63,20 @@ def load_policy(args, steps):
     return mapping
 
 
+def load_allow(args, steps):
+    """{paso: [rutas protegidas permitidas]} de plan/policy.yaml (`allow_protected`)."""
+    f = args.out / "policy.yaml"
+    allow = policy.load_allow(f, gates.PROTECTED) if f.exists() else dict(policy.DEFAULT_ALLOW)
+    policy.check_ids(allow, {s.id for s in steps})
+    policy.check_allow(load_policy(args, steps), allow)
+    return allow
+
+
 def cmd_sync(args):
     steps = load_steps(args)
     policy.write_default(args.out / "policy.yaml")
     load_policy(args, steps)
+    load_allow(args, steps)
     timeline.write_cards(steps, args.out / "steps")
     docs = ref.split_docs(args.plan, args.out / "ref")
     with State(args.db) as st:
@@ -175,7 +185,7 @@ def build_loop(args, st, channel):
     runner = Runner(cfg, ROOT, on_wait=lambda role, wake: channel.notify(
         f"Límite de uso alcanzado: {role} espera hasta las {wake:%H:%M}."),
         api_key=load_api_key(cfg), credit=st, on_notice=channel.notify)
-    loop = Loop(cfg, ROOT, steps, classes, st, runner, ops, channel)
+    loop = Loop(cfg, ROOT, steps, classes, st, runner, ops, channel, allow_protected=load_allow(args, steps))
     channel.attach(loop)
     return loop
 

@@ -60,7 +60,7 @@ def _role_reason(path, cwd, role, step, runs_root):
     return f"el rol {role} solo puede escribir dentro de {allowed}{os.sep}"
 
 
-def check_path(path, cwd, plugin=PLUGIN, role=None, step=None, runs_root=RUNS):
+def check_path(path, cwd, plugin=PLUGIN, role=None, step=None, runs_root=RUNS, allow=()):
     """Motivo del bloqueo, o None si se puede editar `path` (relativa a `cwd`).
 
     Con `role` planner, reviewer o summarizer solo se permite runs/<step>/ (resuelta)."""
@@ -79,6 +79,8 @@ def check_path(path, cwd, plugin=PLUGIN, role=None, step=None, runs_root=RUNS):
     base = normalize(cwd or os.getcwd())
     for folder in PROTECTED:
         if _inside(full, f"{base}/{folder.lower()}"):
+            if any(_inside(full, f"{base}/{normalize(a).strip('/')}") for a in allow if a.strip()):
+                continue  # excepción del paso (allow_protected): solo esa ruta, no el resto de la carpeta
             return f"{folder}/ es una ruta protegida"
     return None
 
@@ -93,8 +95,9 @@ def main():
         return 0
     sys.stderr.reconfigure(encoding="utf-8")  # en Windows el defecto es cp1252
     # MAS_RUNS: carpeta `paths.runs` de config.yaml (la fija el runner); sin ella, runs/ junto al plugin
+    allow = [a for a in os.environ.get("MAS_ALLOW_PROTECTED", "").split(",") if a.strip()]
     reason = check_path(path, cwd, role=os.environ.get("MAS_ROLE"), step=os.environ.get("MAS_STEP"),
-                        runs_root=Path(os.environ.get("MAS_RUNS") or RUNS))
+                        runs_root=Path(os.environ.get("MAS_RUNS") or RUNS), allow=allow)
     if reason:
         print(f"Bloqueado por protect.py: {reason}. Si el paso lo exige, déjalo en questions.md.",
               file=sys.stderr)

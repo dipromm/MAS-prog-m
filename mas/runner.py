@@ -129,7 +129,7 @@ class Runner:
         self.ledger = self.root / paths.get("ledger", "ledger.csv")
         self.runs = self.root / paths.get("runs", "runs")
 
-    def run(self, role, card, step, budget_usd=None, timeout_s=None):
+    def run(self, role, card, step, budget_usd=None, timeout_s=None, allow_protected=()):
         """Ejecuta una sesión del rol con la ficha al final del prompt.
 
         Devuelve Result. Lanza RunnerTimeout, BudgetExceeded o RunnerError."""
@@ -140,13 +140,14 @@ class Runner:
         budget = self.cfg["budgets"]["step_usd"] if budget_usd is None else budget_usd
         for waits in range(self.max_waits + 1):
             outcome = self._once(role, prompt, step, budget, timeout_s or self.timeout_s,
-                                 key=self._active_key())
+                                 key=self._active_key(), allow=allow_protected)
             if isinstance(outcome, _CreditOut):  # misma sesión, ahora con la suscripción
                 if self.credit is not None:
                     self.credit.set_credit_exhausted(True)
                 if self.on_notice:
                     self.on_notice(CREDIT_NOTICE)
-                outcome = self._once(role, prompt, step, budget, timeout_s or self.timeout_s, key=None)
+                outcome = self._once(role, prompt, step, budget, timeout_s or self.timeout_s, key=None,
+                                     allow=allow_protected)
             if not isinstance(outcome, datetime):
                 return outcome
             if waits == self.max_waits:
@@ -179,10 +180,13 @@ class Runner:
             "--max-budget-usd", str(budget),
         ]
 
-    def _once(self, role, prompt, step, budget, timeout_s, key=None):
+    def _once(self, role, prompt, step, budget, timeout_s, key=None, allow=()):
         model = self.cfg["models"][role]
         started = time.monotonic()
         env = {**os.environ, "MAS_ROLE": role, "MAS_STEP": step, "MAS_RUNS": str(self.runs)}
+        env.pop("MAS_ALLOW_PROTECTED", None)
+        if allow:  # rutas protegidas que este paso sí puede tocar (las lee el hook protect.py)
+            env["MAS_ALLOW_PROTECTED"] = ",".join(allow)
         if self.api_key:  # con clave de MAS manda ella o la suscripción: nunca una ajena del entorno
             env.pop("ANTHROPIC_API_KEY", None)
             if key:

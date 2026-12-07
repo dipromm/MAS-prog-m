@@ -10,6 +10,7 @@ class FakeGh:
     def __init__(self, runs=None, watch_code=0, pr_exists=False):
         self.calls, self.runs = [], list(runs or ["4242"])
         self.watch_code, self.pr_exists = watch_code, pr_exists
+        self.job_count = 1  # trabajos de la ejecución: 0 = el workflow no llegó a arrancar (error del propio workflow)
         self.watch_codes = []  # si hay, cada `gh run watch` consume uno (el último se repite)
         self.states = ["OPEN"]
 
@@ -27,6 +28,8 @@ class FakeGh:
             return ok(run)
         if argv[1:3] == ["pr", "view"] and "state" in argv:
             return ok(self.states.pop(0) if len(self.states) > 1 else self.states[0])
+        if argv[1:3] == ["run", "view"]:
+            return ok(str(self.job_count))
         if argv[1:3] == ["run", "watch"]:
             code = self.watch_codes.pop(0) if len(self.watch_codes) > 1 else (
                 self.watch_codes[0] if self.watch_codes else self.watch_code)
