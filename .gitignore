@@ -8,3 +8,5 @@ plan/steps/
 plan/ref/
 mas.egg-info/
 config.yaml.save
+runs-ensayo/
+ledger-ensayo.csv

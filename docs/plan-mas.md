@@ -162,16 +162,21 @@ Diez hitos, cada uno en una sesión de Claude Code abierta en `MAS-prog-m`, con 
   Prompt: «Escribe mas/gates.py y mas/gitops.py. Puertas: mas-check (formato, lint, tests rápidos), el comando de Hecho cuando de la ficha, y el diff contra la rama de fase (sin skip, xfail ni #\[ignore\] nuevos, sin asserts borrados, sin ficheros protegidos). Git: rama phase/\<fase> y step/\<id>, commit con el formato del repo, push solo de ramas step y phase, PR de fase a main y espera de la CI con gh run watch. Nunca merge a main. Crea bin/mas-test y bin/mas-check, que solo imprimen fallos.»
 
   Hecho cuando: los tests sobre un repo temporal cubren cada puerta y `gitops` se niega a tocar main.
-- [ ] **M6 · Bucle del paso y de la fase**
+- [x] **M6 · Bucle del paso y de la fase**
 
   Prompt: «Escribe mas/loop.py con la máquina de estados del diagrama: preparar, planificar, (OK si es critical), implementar, puertas, resumir fallos con Haiku, revisar, corregir como mucho 2 veces, commit, CI, hecho. Al acabar una fase, abre el PR y espera a que lo fusione. Reanuda tras un corte desde el último estado guardado.»
 
   Hecho cuando: con el claude falso, una fase de 3 pasos de prueba llega al PR, y matar el proceso a mitad y relanzarlo continúa donde estaba.
-- [ ] **M7 · Bot de Telegram**
+- [x] **M7 · Bot de Telegram**
 
   Prompt: «Escribe mas/telegram.py con la Bot API por long polling (sin librerías pesadas): avisos, preguntas con botones que leen runs/\<id>/questions.md, los comandos de la sección Tu input desde el móvil y lista permitida de chat ID. La respuesta pasa al planificador como contexto del siguiente intento.»
 
   Hecho cuando: los tests con la API simulada pasan, y en real `/status` responde en el móvil.
+- [x] **M7b · Créditos de API primero**
+
+  Prompt: «El runner gasta primero los créditos de la API (`MAS_ANTHROPIC_API_KEY` de `.env`, solo al proceso de claude) y, si el saldo se agota, relanza la misma sesión con la suscripción y avisa; `/credit on` reactiva la clave. El ledger anota `paid_with`.»
+
+  Hecho cuando: con el claude falso el error de saldo cambia a la suscripción sin intervención, y en real una sesión sale por la API y el ledger anota `api`.
 - [ ] **M8 · Ensayo**
 
   Primero en seco, sobre una copia de magic (`git worktree add ../magic-ensayo`): F1-2 de principio a fin con el claude real. Mira `ledger.csv` y ajusta presupuestos, `--max-turns` y prompts de rol. Luego en real, vigilado, F1-1 a F1-5. Después, sin vigilar.

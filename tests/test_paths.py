@@ -34,3 +34,12 @@ def test_load_config_converts_the_path_keys_only(tmp_path, monkeypatch):
     monkeypatch.setattr("mas.paths.sys.platform", "win32")
     p = load_config(cfg)
     assert p["paths"]["root"] == "C:\\Proyectos\\MAS" and p["paths"]["target"] == "C:\\Proyectos\\magic"
+
+
+def test_tilde_expands_to_the_home_of_the_current_system(monkeypatch):
+    monkeypatch.setenv("HOME", "/home/mario")
+    monkeypatch.setenv("USERPROFILE", "/home/mario")
+    got = native_path("~/magic-ensayo", platform="linux")
+    assert got.replace("\\", "/").endswith("/home/mario/magic-ensayo") and "~" not in got
+    assert native_path("~", platform="linux").replace("\\", "/").endswith("/home/mario")
+    assert native_path("a~b", platform="linux") == "a~b"

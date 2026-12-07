@@ -17,3 +17,8 @@
 - `/skip F3-6` pide confirmación con botones (lista lo que depende del paso) y lo marca `skipped`, no `done`: lo que depende de él empieza igualmente y el PR de la fase lo lista como saltado. `/retry` reencola los bloqueados; `/resume` solo quita la pausa.
 - Un solo proceso sondea Telegram (lock en la tabla `tg_lock` de `state.db`, con latido). Un segundo proceso avisa y no sondea; si el titular murió en el mismo equipo, se toma el relevo al instante. Entre WSL2 y Windows (otro `sys.platform`) solo caduca por falta de latido (`telegram.lock_lease_s`, 120 s).
 
+
+## M7b
+
+- Comprobado en WSL2 el 2026-12-07: sin `ANTHROPIC_API_KEY` global (ni en Windows ni en WSL2), el runner lee `MAS_ANTHROPIC_API_KEY` de `.env`, una sesión real de haiku sale por la API (coste $0.0017) y el ledger anota `paid_with=api`.
+- El error real de saldo insuficiente NO se ha visto todavía: los patrones de `credit.exhausted_patterns` son los previstos, no un texto real. Cuando salte, guardar aquí el texto exacto y ajustar `config.yaml`. Lo mismo para el aviso real de límite de uso.

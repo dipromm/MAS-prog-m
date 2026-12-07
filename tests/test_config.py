@@ -46,3 +46,14 @@ def test_values_have_the_right_type(cfg):
     assert isinstance(cfg["credit"]["exhausted_patterns"], list) and cfg["credit"]["exhausted_patterns"]
     assert isinstance(cfg["ci"]["enabled"], bool)
     assert all(isinstance(v, list) and v for v in cfg["tools"].values())
+
+
+def test_ensayo_config_has_the_same_keys_and_is_isolated_from_the_real_one(cfg):
+    ens = yaml.safe_load((ROOT / "config.ensayo.yaml").read_text(encoding="utf-8"))
+    assert {s: set(v) for s, v in ens.items() if isinstance(v, dict)} == \
+        {s: set(v) for s, v in cfg.items() if isinstance(v, dict)}
+    assert ens["paths"]["target"] == "~/magic-ensayo" and ens["ci"]["enabled"] is False
+    assert ens["budgets"]["step_usd"] == 3.0
+    for k in ("db", "runs", "ledger"):  # el ensayo no mezcla estado ni ledger con los reales
+        assert ens["paths"][k] != cfg["paths"][k]
+    assert ens["git"]["remote"] != "origin"  # no empuja a GitHub

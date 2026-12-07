@@ -1,4 +1,5 @@
 """Rutas de config.yaml entre Windows y WSL2: `C:\\x` y `/mnt/c/x` son la misma carpeta."""
+import os
 import re
 import sys
 
@@ -11,6 +12,8 @@ def native_path(raw, platform=None):
     if not isinstance(raw, str):
         return raw
     platform = platform or sys.platform
+    if raw == "~" or raw.startswith(("~/", "~\\")):  # ~ es la casa de quien corre el piloto
+        raw = os.path.expanduser(raw)
     if platform == "win32":
         m = _MNT.match(raw)
         if m:
