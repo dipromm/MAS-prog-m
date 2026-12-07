@@ -177,32 +177,64 @@ class GitOps:
                 return False
             self._sleep(merge_poll_s)
 
-    def _latest_run(self, branch):
-        r = self._gh("run", "list", "--branch", branch, "--limit", "1",
-                     "--json", "databaseId", "--jq", ".[0].databaseId", check=False)
+    def _head(self, branch):
+        """Commit actual de la rama local (lo último que el piloto publicó), o None si la rama no existe."""
+        r = self._git("rev-parse", "--verify", "-q", f"refs/heads/{branch}", check=False)
+        return r.stdout.strip() if r.returncode == 0 and r.stdout.strip() else None
+
+    def _latest_run(self, branch, sha=None):
+        """Id de la ejecución más reciente de la rama; con `sha`, la de ese commit exacto."""
+        args = ["run", "list", "--branch", branch, *(["--commit", sha] if sha else []), "--limit", "1",
+                "--json", "databaseId", "--jq", ".[0].databaseId"]
+        r = self._gh(*args, check=False)
         out = r.stdout.strip()
         return out if r.returncode == 0 and out.isdigit() else None
 
-    def wait_ci(self, branch):
-        """Espera la CI de la rama con `gh run watch --exit-status`. Devuelve CIResult."""
+    def _run_state(self, run_id):
+        """(conclusión, número de trabajos) de una ejecución ya terminada."""
+        r = self._gh("run", "view", run_id, "--json", "conclusion,jobs", "--jq",
+                     '[.conclusion, (.jobs | length)] | @tsv', check=False)
+        parts = r.stdout.strip().split("\t") if r.returncode == 0 else []
+        try:
+            return (parts[0] if parts else ""), int(parts[1]) if len(parts) > 1 else -1
+        except ValueError:
+            return (parts[0] if parts else ""), -1
+
+    def wait_ci(self, branch, sha=None):
+        """Espera la CI del commit exacto de la rama (`sha`, o su commit actual) con `gh run watch`.
+
+        Se sigue la ejecución de ese commit, no la última de la rama. Una ejecución cancelada (por la
+        concurrencia de la CI, porque llegó un commit más nuevo) no es un fallo: se pasa a esperar la del
+        commit actual. Si no hay otra, termina como `missing`. Devuelve CIResult."""
         check_branch(branch)
         waited = 0
-        run_id = self._latest_run(branch)
-        while run_id is None:
-            if waited >= self.appear_timeout_s:
-                return CIResult(False, f"no apareció ninguna ejecución de CI para {branch}", missing=True)
-            self._sleep(self.poll_s)
-            waited += self.poll_s
-            run_id = self._latest_run(branch)
-        r = self._gh("run", "watch", run_id, "--exit-status", "--interval", str(self.poll_s),
-                     check=False)
-        if r.returncode != 0 and self._no_jobs(run_id):
-            return CIResult(False, "El workflow de CI no llegó a arrancar ningún trabajo (fallo en 0 s, «workflow "
-                                   "file issue»): el error está en el propio fichero de .github/workflows/, no en "
-                                   f"los tests. Ejecución {run_id}.", workflow_error=True)
-        return CIResult(r.returncode == 0, f"{r.stdout}\n{r.stderr}".strip())
-
-    def _no_jobs(self, run_id):
-        """¿La ejecución terminó sin ningún trabajo? Eso es un error del workflow, no un fallo de tests."""
-        r = self._gh("run", "view", run_id, "--json", "jobs", "--jq", ".jobs | length", check=False)
-        return r.returncode == 0 and r.stdout.strip() == "0"
+        while True:
+            head = sha or self._head(branch)
+            run_id = self._latest_run(branch, head)
+            if run_id is None:
+                if waited >= self.appear_timeout_s:
+                    return CIResult(False, f"no apareció ninguna ejecución de CI para {branch}"
+                                           + (f" ({head[:8]})" if head else ""), missing=True)
+                self._sleep(self.poll_s)
+                waited += self.poll_s
+                continue
+            r = self._gh("run", "watch", run_id, "--exit-status", "--interval", str(self.poll_s), check=False)
+            if r.returncode == 0:
+                return CIResult(True, f"{r.stdout}\n{r.stderr}".strip())
+            conclusion, jobs = self._run_state(run_id)
+            if conclusion == "cancelled":
+                now = self._head(branch)
+                if now and now != head:  # llegó un commit más nuevo: se sigue ese
+                    sha, waited = None, 0
+                    continue
+                if waited >= self.appear_timeout_s:
+                    return CIResult(False, f"la ejecución de CI {run_id} quedó cancelada y no hay otra para el "
+                                           f"commit actual de {branch}", missing=True)
+                self._sleep(self.poll_s)
+                waited += self.poll_s
+                continue
+            if jobs == 0:
+                return CIResult(False, "El workflow de CI no llegó a arrancar ningún trabajo (fallo en 0 s, «workflow "
+                                       "file issue»): el error está en el propio fichero de .github/workflows/, no en "
+                                       f"los tests. Ejecución {run_id}.", workflow_error=True)
+            return CIResult(False, f"{r.stdout}\n{r.stderr}".strip())

@@ -117,6 +117,7 @@ class Loop:
         self.runs = self.root / cfg["paths"].get("runs", "runs")
         self.target = Path(cfg["paths"]["target"])
         self.ci_enabled = cfg.get("ci", {}).get("enabled", True)
+        self.ci_per_step = cfg.get("ci", {}).get("per_step", False)  # False: la CI solo se espera en el PR de fase
         self.gate_timeout = cfg.get("gates", {}).get("timeout_s", gates.TIMEOUT_S)
         self.pause_flag = self.runs / "pause.flag"
 
@@ -578,6 +579,8 @@ class Loop:
             return "finish"
         branch = step_branch(step.id)
         self.ops.push(branch)
+        if not self.ci_per_step:  # se publica (copia de seguridad) pero no se espera: la CI se mira en el PR de fase
+            return "finish"
         res = self.ops.wait_ci(branch)
         if res.ok:
             return "finish"
@@ -698,7 +701,13 @@ class Loop:
                 if self.ci_enabled:
                     res = self.ops.wait_ci(branch)
                     if not res.ok:
-                        self.channel.notify(f"La CI de la fase {phase} no pasa. Revísala y reanuda. {res.output[:300]}")
+                        if res.workflow_error:
+                            self.channel.notify(f"La CI de la fase {phase} no llegó a arrancar: el workflow tiene un "
+                                                "error propio (no son los tests). Arregla el fichero de "
+                                                f".github/workflows/ y reanuda. {res.output[:300]}")
+                        else:
+                            self.channel.notify(f"La CI de la fase {phase} no pasa. Revísala y reanuda. "
+                                                f"{res.output[:300]}")
                         return BLOCKED
                 self.state.set_phase(phase, "ready")
                 status = "ready"

@@ -15,7 +15,7 @@ EXPECTED = {
     "questions": ["default_after_min"],
     "summary": ["at"],
     "git": ["remote", "main"],
-    "ci": ["enabled", "poll_s", "appear_timeout_s"],
+    "ci": ["enabled", "per_step", "poll_s", "appear_timeout_s"],
     "gates": ["timeout_s"],
     "credit": ["exhausted_patterns"],
 }
@@ -78,3 +78,9 @@ def test_real_config_targets_the_real_repo_with_its_own_venv_and_ci(cfg):
     assert cfg["ci"]["enabled"] is True
     assert "ensayo" not in str(cfg["paths"]) and "sandbox" not in str(cfg["paths"])
     assert cfg["git"]["remote"] == "origin" and cfg["git"]["main"] == "main"
+
+
+def test_ci_per_step_defaults_to_false_in_every_config():
+    for name in ("config.yaml", "config.ensayo.yaml", "config.sandbox.yaml"):
+        c = yaml.safe_load((ROOT / name).read_text(encoding="utf-8"))
+        assert c["ci"]["per_step"] is False, name

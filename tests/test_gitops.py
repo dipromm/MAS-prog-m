@@ -317,3 +317,76 @@ def test_failed_run_with_jobs_is_a_normal_failure(env):
 def test_green_run_does_not_ask_for_its_jobs(env):
     assert env.ops.wait_ci("phase/F1").ok
     assert not any(c[1:3] == ["run", "view"] for c in env.fake.calls)
+
+
+# ---------- la CI se sigue por el commit exacto (head SHA) ----------
+
+def listed_commits(env):
+    return [c[c.index("--commit") + 1] for c in env.fake.calls if c[1:3] == ["run", "list"] and "--commit" in c]
+
+
+def test_wait_ci_follows_the_run_of_the_exact_head_commit(env):
+    env.ops.start_phase("F1")
+    edit(env)
+    sha = env.ops.commit("feat: b")
+    assert env.ops.wait_ci("phase/F1").ok
+    assert listed_commits(env) == [sha]
+
+
+def test_wait_ci_can_be_given_the_commit_explicitly(env):
+    env.ops.start_phase("F1")
+    edit(env)
+    env.ops.commit("feat: b")
+    env.ops.wait_ci("phase/F1", sha="abc123")
+    assert listed_commits(env) == ["abc123"]
+
+
+def test_cancelled_run_is_not_a_failure_it_waits_for_the_one_of_the_current_commit(env):
+    env.ops.start_phase("F1")
+    edit(env)
+    env.ops.commit("feat: b")
+    env.fake.runs = ["10", "11"]
+    env.fake.watch_codes = [1, 0]
+    env.fake.conclusions = ["cancelled", "success"]
+    res = env.ops.wait_ci("phase/F1")
+    assert res.ok and not res.workflow_error and not res.missing
+    assert [c[3] for c in env.fake.calls if c[1:3] == ["run", "watch"]] == ["10", "11"]
+
+
+def test_when_a_newer_commit_cancels_the_run_it_follows_the_new_head(env):
+    env.ops.start_phase("F1")
+    edit(env)
+    first = env.ops.commit("feat: b")
+    second = []
+
+    def push_newer():
+        if not second:
+            edit(env, "c.txt", "c\n")
+            second.append(env.ops.commit("fix: c"))
+    env.fake.on_watch = push_newer
+    env.fake.runs = ["10", "11"]
+    env.fake.watch_codes = [1, 0]
+    env.fake.conclusions = ["cancelled", "success"]
+    assert env.ops.wait_ci("phase/F1").ok
+    assert listed_commits(env) == [first, second[0]]
+
+
+def test_cancelled_run_with_no_newer_one_ends_as_missing_not_as_a_failure(env):
+    env.ops.start_phase("F1")
+    edit(env)
+    env.ops.commit("feat: b")
+    env.fake.watch_codes = [1]
+    env.fake.conclusions = ["cancelled"]
+    res = env.ops.wait_ci("phase/F1")
+    assert res.missing and not res.ok and not res.workflow_error and "cancelada" in res.output
+
+
+def test_real_failure_after_a_cancelled_run_is_still_a_failure(env):
+    env.ops.start_phase("F1")
+    edit(env)
+    env.ops.commit("feat: b")
+    env.fake.runs = ["10", "11"]
+    env.fake.watch_codes = [1, 1]
+    env.fake.conclusions = ["cancelled", "failure"]
+    res = env.ops.wait_ci("phase/F1")
+    assert not res.ok and not res.missing and not res.workflow_error

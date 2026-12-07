@@ -53,6 +53,7 @@ git:
   main: main                # nunca se toca: ni commit, ni push, ni merge
 ci:
   enabled: true            # el sandbox sí tiene CI
+  per_step: false           # false: la CI solo se espera en el PR de fase; true: también en cada paso
   poll_s: 10
   appear_timeout_s: 120     # espera a que aparezca la ejecución de CI tras el push
 gates:

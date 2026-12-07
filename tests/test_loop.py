@@ -176,7 +176,7 @@ def world(tmp_path, monkeypatch, request):
         "budgets": {"step_usd": 5.0, "phase_usd": 50.0, "max_turns": 40, "max_attempts": 3},
         "runner": {"timeout_s": 60, "max_limit_waits": 1},
         "loop": {"max_fixes": 2, "max_ci_failures": 3, "merge_poll_s": 1},
-        "ci": {"enabled": True},
+        "ci": {"enabled": True, "per_step": True},
         "gates": {"timeout_s": 120},
     }
     w = SimpleNamespace(tmp=tmp_path, target=target, remote=remote, root=root, cfg=cfg,
@@ -1177,3 +1177,46 @@ def test_allowance_reaches_only_the_implementer_session_and_is_told_to_the_agent
     assert calls["implementer"]["allow"] == "data/" and calls["planner"]["allow"] in (None, "")
     assert calls["reviewer"]["allow"] in (None, "")
     assert "data/" in calls["planner"]["stdin"] and "data/" in calls["implementer"]["stdin"]
+
+
+# ---------- ci.per_step: la CI por paso es opcional ----------
+
+def watched(world):
+    return [c[3] for c in world.gh_calls("run", "watch")]
+
+
+def test_per_step_false_does_not_wait_for_ci_in_each_step_only_for_the_phase_pr(world):
+    world.cfg["ci"]["per_step"] = False
+    assert world.loop().run() == "done"
+    assert len(world.gh_calls("run", "watch")) == 1  # solo la CI del PR de fase
+    assert len(world.gh_calls("pr", "create")) == 1
+    for sid in ("F1-1", "F1-2", "F1-3"):  # los pasos siguen publicándose (copia de seguridad), sin esperarlos
+        assert git(world.remote, "rev-parse", f"step/{sid}")
+
+
+def test_per_step_defaults_to_false(world):
+    del world.cfg["ci"]["per_step"]
+    assert world.loop().run() == "done"
+    assert len(world.gh_calls("run", "watch")) == 1
+
+
+def test_per_step_true_waits_in_each_step_and_for_the_phase(world):
+    assert world.loop().run() == "done"
+    assert len(world.gh_calls("run", "watch")) == 4  # 3 pasos + la fase
+
+
+def test_phase_ci_failure_blocks_the_phase_when_steps_do_not_wait(world):
+    world.cfg["ci"]["per_step"] = False
+    world.gh.watch_codes = [1]
+    assert world.loop().run() == "blocked"
+    assert world.state.phase("F1")[0] == "pr" and not world.gh_calls("pr", "merge")
+    assert any("CI de la fase F1" in n for n in world.channel.notes)
+
+
+def test_phase_workflow_error_is_explained_not_reported_as_failing_tests(world):
+    world.cfg["ci"]["per_step"] = False
+    world.gh.watch_codes = [1]
+    world.gh.job_count = 0
+    assert world.loop().run() == "blocked"
+    note = next(n for n in world.channel.notes if "CI de la fase F1" in n)
+    assert "workflow" in note.lower() and "no son los tests" in note.lower()

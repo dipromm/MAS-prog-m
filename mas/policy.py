@@ -25,7 +25,13 @@ DEFAULT = {
 
 
 # Rutas protegidas que un paso sí puede tocar (y solo esas). Un paso con excepciones pasa a `critical`.
-DEFAULT_ALLOW = {"F2-3": [".github/workflows/"], "F7-5": ["IA_OWL/", "IA_JSON/"]}
+DEFAULT_ALLOW = {
+    "F2-3": [".github/workflows/"],
+    "F3-11": [".github/workflows/"],
+    "F3-14": ["mazos/bloomburrow_jsonld/"],
+    "F7-1": ["data/MANIFEST.json"],
+    "F7-5": ["IA_OWL/", "IA_JSON/"],
+}
 
 
 def default_text():

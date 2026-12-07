@@ -57,6 +57,9 @@ def test_every_id_exists_in_real_timeline(tmp_path):
 
 
 PROTECTED = ["data", "IA_OWL", "IA_JSON", "mazos/bloomburrow_jsonld", ".github"]
+EXPECTED_ALLOW = {"F2-3": [".github/workflows/"], "F3-11": [".github/workflows/"],
+                  "F3-14": ["mazos/bloomburrow_jsonld/"], "F7-1": ["data/MANIFEST.json"],
+                  "F7-5": ["IA_OWL/", "IA_JSON/"]}
 
 
 def write_policy(tmp_path, body):
@@ -66,7 +69,7 @@ def write_policy(tmp_path, body):
 
 
 def test_default_allowances_and_they_are_written_to_a_new_policy(tmp_path):
-    assert policy.DEFAULT_ALLOW == {"F2-3": [".github/workflows/"], "F7-5": ["IA_OWL/", "IA_JSON/"]}
+    assert policy.DEFAULT_ALLOW == EXPECTED_ALLOW
     f = tmp_path / "policy.yaml"
     policy.write_default(f)
     assert policy.load_allow(f, PROTECTED) == policy.DEFAULT_ALLOW
@@ -76,7 +79,7 @@ def test_the_real_policy_file_allows_exactly_those_paths():
     f = Path(__file__).resolve().parent.parent / "plan" / "policy.yaml"
     steps = tl.parse(PLAN.read_text(encoding="utf-8"))
     allow = policy.load_allow(f, PROTECTED)
-    assert allow == {"F2-3": [".github/workflows/"], "F7-5": ["IA_OWL/", "IA_JSON/"]}
+    assert allow == EXPECTED_ALLOW
     policy.check_ids(allow, {s.id for s in steps})
     assert policy.class_of(policy.load(f), "F7-5") == "critical"  # F2-3 pasa a critical por tener excepciones
 
@@ -108,3 +111,11 @@ def test_allow_implies_critical_unless_it_is_already_demanding():
     assert policy.effective_class({}, {"F2-3": ["data/"]}, "F2-3") == "critical"
     assert policy.effective_class({"F2-3": "training"}, {"F2-3": ["data/"]}, "F2-3") == "training"
     assert policy.effective_class({}, {}, "F2-3") == "auto"
+
+
+def test_every_allowance_is_inside_a_protected_path_and_its_step_is_not_manual():
+    f = Path(__file__).resolve().parent.parent / "plan" / "policy.yaml"
+    allow = policy.load_allow(f, PROTECTED)  # valida que cada ruta es protegida
+    policy.check_allow(policy.load(f), allow)
+    assert {i: policy.effective_class(policy.load(f), allow, i) for i in allow} == {
+        "F2-3": "critical", "F3-11": "critical", "F3-14": "critical", "F7-1": "critical", "F7-5": "critical"}

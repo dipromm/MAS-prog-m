@@ -73,3 +73,11 @@ Observaciones:
 - **Repo real**: `~/magic/.venv` creado con `pip install -e ".[dev]"`; `pytest -m fast` pasa en `~/magic` (78 tests) y `mas-check` también. `config.yaml` apunta a `~/magic`, `~/magic/.venv` y `ci.enabled: true`.
 - **CI de `~/magic`**: `on: push:` sin filtros de ramas y `pull_request`, así que se lanza en `phase/*` y `step/*`. Ojo: `concurrency: cancel-in-progress` por rama cancela la ejecución anterior si se empuja dos veces seguidas a la misma rama (el piloto empuja el paso tras cada commit): una ejecución cancelada puede verse como fallo de CI. Instala torch CPU en cada ejecución (puede tardar varios minutos) con `timeout-minutes: 20`.
 - **`gh` en WSL2** no tiene el permiso `workflow`: hace falta para F2-3, F3-11 y F10-4 (`gh auth refresh -h github.com -s workflow`).
+
+
+## CI por paso y commit exacto (2026-12-07)
+
+- **`ci.per_step`** (por defecto `false`): con `false` el piloto publica cada paso (copia de seguridad) pero solo espera la CI en el PR de fase; con `true`, la espera también en cada paso. `ci.enabled: false` sigue desactivando toda espera (y no publica los pasos).
+- **`wait_ci` sigue el commit exacto** (`gh run list --branch B --commit SHA`), no la última ejecución de la rama. Una ejecución cancelada (por `concurrency: cancel-in-progress`) no es un fallo: si llegó un commit más nuevo sigue ese; si no hay otra termina como `missing`. Comprobado contra `MAS-sandbox` (cada rama devuelve la ejecución de su commit).
+- **`allow_protected`** ampliado: F3-11 -> `.github/workflows/`, F3-14 -> `mazos/bloomburrow_jsonld/`, F7-1 -> `data/MANIFEST.json`.
+- Con `per_step: false` un fallo de tests solo se descubre al final de la fase y bloquea el PR; no hay reintento automático por paso (hay que `/retry` tras arreglarlo). Si en F1 se ve que cuesta más de lo que ahorra, pasar a `true`.

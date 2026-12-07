@@ -17,4 +17,7 @@ classes:
 # excepciones pasa a critical: te enseña el plan y espera tu OK.
 allow_protected:
   F2-3: [.github/workflows/]
+  F3-11: [.github/workflows/]
+  F3-14: [mazos/bloomburrow_jsonld/]
+  F7-1: [data/MANIFEST.json]
   F7-5: [IA_OWL/, IA_JSON/]
