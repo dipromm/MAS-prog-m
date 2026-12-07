@@ -107,3 +107,18 @@ def test_status_text_all_done_or_skipped_is_finished(st, tmp_path):
         st.set_status(s.id, "skipped" if s.id == "F1-2" else "done")
     text = report.status_text(st, CFG, tmp_path, NOW)
     assert "no queda nada" in text.lower() and "Saltados: F1-2" in text
+
+
+def test_status_text_mentions_exhausted_credit_only_when_it_is(st, tmp_path):
+    assert "crédito" not in report.status_text(st, CFG, tmp_path, NOW).lower()
+    st.set_credit_exhausted(True)
+    text = report.status_text(st, CFG, tmp_path, NOW)
+    assert "créditos de api agotados" in text.lower() and "/credit on" in text
+
+
+def test_credit_text_shows_and_changes_the_flag(st):
+    assert "disponibles" in report.credit_text(st, "")
+    assert "suscripción" in report.credit_text(st, "off") and st.credit_exhausted() is True
+    assert "agotados" in report.credit_text(st, "")
+    assert "reactivados" in report.credit_text(st, "on") and st.credit_exhausted() is False
+    assert "Uso: /credit" in report.credit_text(st, "quizá")

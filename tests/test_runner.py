@@ -229,3 +229,116 @@ def test_fake_counter_lives_next_to_the_scenario_not_in_fixtures(tmp_path):
                    input="", env={**os.environ, "FAKE_CLAUDE_SCENARIO": str(scen)}, check=True)
     assert (tmp_path / "scenario.n").exists()
     assert [p.name for p in (FAKE.parent / "fixtures").iterdir()] == ["claude_ok.json"]
+
+
+# ---------- crédito de la API primero, suscripción después ----------
+
+KEY = "sk-ant-api03-SECRETA-no-debe-salir"
+LOW = "Credit balance is too low"
+
+
+@pytest.fixture
+def credit(env, monkeypatch):
+    from mas.state import State
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    st = State(env.root / "state.db")
+    notes = []
+
+    def make(api_key=KEY, **kw):
+        return env.make(api_key=api_key, credit=st, on_notice=notes.append, **kw)
+
+    yield SimpleNamespace(make=make, st=st, notes=notes)
+    st.close()
+
+
+def keys(env):
+    return [c["api_key"] for c in env.calls()]
+
+
+def test_api_key_goes_only_to_the_claude_process(env, credit):
+    import os
+    env.scenario({"mode": "ok"})
+    credit.make().run("implementer", "x", step="F1-1")
+    assert keys(env) == [KEY]
+    assert "ANTHROPIC_API_KEY" not in os.environ  # nunca al entorno global
+    assert env.ledger()[0]["paid_with"] == "api"
+
+
+def test_without_a_mas_key_nothing_changes_and_it_is_paid_by_subscription(env, credit):
+    env.scenario({"mode": "ok"})
+    credit.make(api_key=None).run("implementer", "x", step="F1-1")
+    assert keys(env) == [None]
+    assert env.ledger()[0]["paid_with"] == "subscription"
+    assert credit.notes == []
+
+
+def test_exhausted_credit_relaunches_the_same_session_with_the_subscription(env, credit, monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "clave-global-ajena")  # tampoco debe colarse en la 2.ª
+    env.scenario({"mode": "credit_if_key"})
+    r = env.make(api_key=KEY, credit=credit.st, on_notice=credit.notes.append).run(
+        "implementer", "FICHA", step="F1-1")
+    assert r.ok
+    assert keys(env) == [KEY, None]
+    assert env.calls()[0]["stdin"] == env.calls()[1]["stdin"]  # la misma sesión
+    assert credit.st.credit_exhausted() is True
+    assert credit.notes == ["Créditos de API agotados; sigo con la suscripción"]
+    assert [(x["outcome"], x["paid_with"]) for x in env.ledger()] == [
+        ("credit_exhausted", "api"), ("ok", "subscription")]
+    assert env.sleeps == []  # sin esperas ni intervención
+
+
+@pytest.mark.parametrize("mode", ["credit", "credit_stderr"])
+def test_credit_error_detected_in_json_result_or_in_stderr(env, credit, mode):
+    env.scenario({"mode": mode}, {"mode": "ok"})
+    assert credit.make().run("implementer", "x", step="F1-1").ok
+    assert keys(env) == [KEY, None] and credit.st.credit_exhausted()
+
+
+def test_credit_patterns_are_configurable(env, credit):
+    env.cfg["credit"] = {"exhausted_patterns": ["monedero vacío"]}
+    env.scenario({"mode": "credit", "text": "Error: monedero vacío"}, {"mode": "ok"})
+    assert credit.make().run("implementer", "x", step="F1-1").ok
+    assert keys(env) == [KEY, None]
+    env.cfg["credit"] = {"exhausted_patterns": ["otra cosa"]}
+    credit.st.set_credit_exhausted(False)
+    env.scenario({"mode": "credit"})
+    r = credit.make().run("implementer", "x", step="F1-2")
+    assert r.ok is False and credit.st.credit_exhausted() is False  # ya no se reconoce como saldo
+
+
+def test_after_exhaustion_the_key_is_not_used_again_until_credit_on(env, credit):
+    env.scenario({"mode": "credit_if_key"})
+    credit.make().run("implementer", "x", step="F1-1")
+    credit.make().run("implementer", "x", step="F1-2")  # otro Runner: el estado está en SQLite
+    assert keys(env) == [KEY, None, None]
+    assert len(credit.notes) == 1
+    credit.st.set_credit_exhausted(False)  # /credit on
+    credit.make().run("implementer", "x", step="F1-3")
+    assert keys(env)[3] == KEY  # reactivada: la clave vuelve a ser la primera opción
+    assert env.ledger()[3]["paid_with"] == "api"
+
+
+def test_exhausted_state_survives_reopening_the_database(env, credit):
+    from mas.state import State
+    credit.st.set_credit_exhausted(True)
+    with State(env.root / "state.db") as other:
+        assert other.credit_exhausted() is True
+
+
+def test_key_never_appears_in_errors_or_ledger(env, credit):
+    env.scenario({"mode": "leak"})
+    with pytest.raises(RunnerError) as e:
+        credit.make().run("implementer", "x", step="F1-1")
+    assert KEY not in str(e.value)
+    assert KEY not in (env.root / "ledger.csv").read_text(encoding="utf-8")
+
+
+def test_old_ledger_gets_the_paid_with_column(env, credit):
+    from mas.runner import LEDGER_FIELDS
+    old = LEDGER_FIELDS[:-1]
+    (env.root / "ledger.csv").write_text(",".join(old) + "\n" + ",".join(["1"] * len(old)) + "\n",
+                                         encoding="utf-8")
+    env.scenario({"mode": "ok"})
+    credit.make().run("implementer", "x", step="F1-1")
+    rows = env.ledger()
+    assert [r["paid_with"] for r in rows] == ["", "api"] and rows[0]["step"] == "1"

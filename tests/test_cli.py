@@ -339,3 +339,16 @@ def test_telegram_listen_refuses_when_another_process_already_polls(tmp_path, fa
     out = capsys.readouterr()
     assert "otro proceso" in (out.out + out.err).lower() and TOKEN not in out.out + out.err
     assert fake.calls("getUpdates") == []  # no sondeó
+
+
+def test_api_key_comes_from_env_file_or_environment(tmp_path, monkeypatch):
+    monkeypatch.delenv("MAS_ANTHROPIC_API_KEY", raising=False)
+    env = tmp_path / ".env"
+    cfg = {"paths": {"env": str(env)}}
+    assert cli.load_api_key(cfg) is None
+    env.write_text("TELEGRAM_BOT_TOKEN=t\nMAS_ANTHROPIC_API_KEY=sk-ant-fichero\n", encoding="utf-8")
+    assert cli.load_api_key(cfg) == "sk-ant-fichero"
+    monkeypatch.setenv("MAS_ANTHROPIC_API_KEY", "sk-ant-entorno")
+    assert cli.load_api_key(cfg) == "sk-ant-entorno"
+    monkeypatch.setenv("MAS_ANTHROPIC_API_KEY", "  ")
+    assert cli.load_api_key(cfg) == "sk-ant-fichero"

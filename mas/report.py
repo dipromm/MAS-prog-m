@@ -76,6 +76,8 @@ def status_text(st, cfg, root, now=None):
     if skipped:
         lines.append(f"Saltados: {', '.join(skipped)}.")
     lines.append(f"Gasto de hoy: ${spent_today(ledger, now):.2f}.")
+    if st.credit_exhausted():
+        lines.append("Créditos de API agotados: uso la suscripción (/credit on para reactivar la clave).")
     return "\n".join(lines)
 
 
@@ -112,6 +114,22 @@ def log_text(runs, step_id, n=LOG_LINES):
     return "\n".join([f"{step_id} · últimas {len(lines)} líneas:"] + lines)
 
 
+def credit_text(st, arg=""):
+    """/credit: sin argumento dice cómo está; `on` reactiva la clave de API y `off` fuerza la suscripción."""
+    arg = (arg or "").strip().lower()
+    if arg == "on":
+        st.set_credit_exhausted(False)
+        return "Créditos de API reactivados: la próxima sesión usa la clave."
+    if arg == "off":
+        st.set_credit_exhausted(True)
+        return "Clave de API desactivada: sigo con la suscripción (/credit on para reactivarla)."
+    if arg:
+        return "Uso: /credit [on|off]"
+    if st.credit_exhausted():
+        return "Créditos de API agotados: uso la suscripción. /credit on para reactivar la clave."
+    return "Créditos de API disponibles (si hay clave en .env, se gasta primero)."
+
+
 class Reader:
     """Lectura del estado para el hilo de sondeo: abre su propia conexión en cada consulta
     (una conexión de SQLite no se comparte entre hilos)."""
@@ -126,6 +144,10 @@ class Reader:
     def budget(self):
         with State(self.db_path) as st:
             return budget_text(st, self.cfg, self.root)
+
+    def credit(self, arg=""):
+        with State(self.db_path) as st:
+            return credit_text(st, arg)
 
     def log(self, step_id):
         return log_text(_paths(self.cfg, self.root)[0], step_id)

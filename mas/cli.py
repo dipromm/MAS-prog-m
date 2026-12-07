@@ -31,6 +31,14 @@ def load_config(path=None):
     return cfg
 
 
+def load_api_key(cfg):
+    """MAS_ANTHROPIC_API_KEY del entorno o de .env (el entorno manda); None si no hay."""
+    env_file = ROOT / cfg.get("paths", {}).get("env", ".env")
+    key = os.environ.get("MAS_ANTHROPIC_API_KEY", "").strip() or \
+        telegram.load_env(env_file).get("MAS_ANTHROPIC_API_KEY", "").strip()
+    return key or None
+
+
 def default_db(cfg_path=None):
     rel = load_config(cfg_path).get("paths", {}).get("db", "runs/state.db")
     return ROOT / rel
@@ -147,7 +155,8 @@ def build_loop(args, st, channel):
                  main=git.get("main", "main"), poll_s=ci.get("poll_s", 10),
                  appear_timeout_s=ci.get("appear_timeout_s", 120))
     runner = Runner(cfg, ROOT, on_wait=lambda role, wake: channel.notify(
-        f"Límite de uso alcanzado: {role} espera hasta las {wake:%H:%M}."))
+        f"Límite de uso alcanzado: {role} espera hasta las {wake:%H:%M}."),
+        api_key=load_api_key(cfg), credit=st, on_notice=channel.notify)
     loop = Loop(cfg, ROOT, steps, classes, st, runner, ops, channel)
     channel.attach(loop)
     return loop

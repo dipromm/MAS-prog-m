@@ -34,6 +34,9 @@ class Reader:
     def log(self, step_id):
         return f"REGISTRO de {step_id}"
 
+    def credit(self, arg):
+        return f"CRÉDITO[{arg}]"
+
 
 class Ctl:
     """Controlador de pega: guarda lo que el canal le pide al bucle."""
@@ -863,3 +866,13 @@ def test_lock_between_real_processes_and_recovery_after_a_crash(w):
     finally:
         if proc.poll() is None:
             _kill_tree(proc)
+
+
+# ---------- /credit ----------
+
+def test_credit_command_is_answered_immediately_through_the_reader(w):
+    w.fake.add_message("/credit on")
+    w.fake.add_message("/credit")
+    w.poller.poll_once()
+    assert w.fake.sent_texts() == ["CRÉDITO[on]", "CRÉDITO[]"]
+    assert "/credit on" in tg.HELP

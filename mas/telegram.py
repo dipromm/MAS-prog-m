@@ -33,7 +33,7 @@ DEFAULT_BASE = "https://api.telegram.org"
 STEP_RE = re.compile(r"^F\d+-\d+[a-z]?$")
 SKIP_CB = re.compile(r"^s(\d+):(YES|NO)$")      # botones de la confirmación de /skip
 SAME_HOST_STALE = 5                             # lease_s * esto: tope de un lock de este equipo con pid vivo
-READ_ONLY = ("status", "budget", "log")          # se contestan desde el hilo, sin esperar al bucle
+READ_ONLY = ("status", "budget", "log", "credit")          # se contestan desde el hilo, sin esperar al bucle
 QUEUED = ("pause", "resume", "skip", "retry")    # las aplica el bucle entre etapas
 CHANGING = ("resume", "retry", "skip")           # las que hacen salir a `idle` de la espera
 YES = ("ok", "si", "sí", "s", "vale", "yes", "y", "aprobado")
@@ -41,7 +41,8 @@ NO = ("no", "n", "rechazar", "rechazado")
 HELP = ("Comandos:\n/status  fase, paso en curso y gasto de hoy\n/budget  gasto frente a presupuestos\n"
         "/pause  para al terminar la etapa en curso\n/resume  quita la pausa\n"
         "/skip F3-6  da el paso por hecho\n/retry [F3-6]  reencola pasos bloqueados\n"
-        "/log F3-6  últimas 10 líneas del registro del paso")
+        "/log F3-6  últimas 10 líneas del registro del paso\n"
+        "/credit  estado de los créditos de API\n/credit on  los reactiva tras agotarse (off: fuerza la suscripción)")
 
 
 class TelegramError(Exception):
@@ -479,6 +480,8 @@ class Poller:
                 text = self.reader.status()
             elif name == "budget":
                 text = self.reader.budget()
+            elif name == "credit":
+                text = self.reader.credit(args)
             else:
                 step = args.split()[0] if args.split() else ""
                 text = self.reader.log(step) if step else "Uso: /log F3-6"

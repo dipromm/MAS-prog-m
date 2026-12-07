@@ -118,3 +118,13 @@ def test_skipped_is_a_valid_status(st):
     st.add("F1-1")
     st.set_status("F1-1", "skipped")
     assert st.get("F1-1").status == "skipped"
+
+
+def test_credit_flag_defaults_to_available_and_persists(tmp_path):
+    with State(tmp_path / "s.db") as st:
+        assert st.credit_exhausted() is False
+        st.set_credit_exhausted(True)
+    with State(tmp_path / "s.db") as st:
+        assert st.credit_exhausted() is True
+        st.set_credit_exhausted(False)
+        assert st.credit_exhausted() is False

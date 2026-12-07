@@ -15,6 +15,7 @@ EXPECTED = {
     "git": ["remote", "main"],
     "ci": ["enabled", "poll_s", "appear_timeout_s"],
     "gates": ["timeout_s"],
+    "credit": ["exhausted_patterns"],
 }
 
 
@@ -42,5 +43,6 @@ def test_values_have_the_right_type(cfg):
     assert cfg["telegram"]["api_base"].startswith("https://")
     for k in ("poll_interval_s", "long_poll_s", "lock_lease_s"):
         assert isinstance(cfg["telegram"][k], int) and cfg["telegram"][k] > 0
+    assert isinstance(cfg["credit"]["exhausted_patterns"], list) and cfg["credit"]["exhausted_patterns"]
     assert isinstance(cfg["ci"]["enabled"], bool)
     assert all(isinstance(v, list) and v for v in cfg["tools"].values())

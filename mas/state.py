@@ -21,6 +21,12 @@ CREATE TABLE IF NOT EXISTS phases (
     pr_url TEXT NOT NULL DEFAULT ''
 )
 """
+_SETTINGS = """
+CREATE TABLE IF NOT EXISTS settings (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+)
+"""
 # Columnas añadidas después del esquema inicial: se migran al abrir una base antigua.
 _EXTRA_COLUMNS = {
     "stage": "TEXT NOT NULL DEFAULT ''",
@@ -48,6 +54,7 @@ class State:
         self._db = sqlite3.connect(path)
         self._db.execute(_SCHEMA)
         self._db.execute(_PHASES)
+        self._db.execute(_SETTINGS)
         have = {r[1] for r in self._db.execute("PRAGMA table_info(steps)")}
         for col, decl in _EXTRA_COLUMNS.items():
             if col not in have:
@@ -124,6 +131,21 @@ class State:
         self._db.execute("UPDATE phases SET status = ?, pr_url = COALESCE(?, pr_url) WHERE id = ?",
                          (status, pr_url, phase_id))
         self._db.commit()
+
+    def get_setting(self, key, default=None):
+        row = self._db.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
+        return row[0] if row else default
+
+    def set_setting(self, key, value):
+        self._db.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", (key, str(value)))
+        self._db.commit()
+
+    def credit_exhausted(self):
+        """¿Se agotó el saldo de la API? Mientras sea True el runner no usa la clave (/credit on lo quita)."""
+        return self.get_setting("credit_exhausted", "0") == "1"
+
+    def set_credit_exhausted(self, flag):
+        self.set_setting("credit_exhausted", "1" if flag else "0")
 
     def summary(self):
         by_status = {}
