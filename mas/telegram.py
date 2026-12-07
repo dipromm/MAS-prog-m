@@ -37,7 +37,7 @@ DETAILS, PAUSE = "DET", "PAUSE"                 # botones fijos de cada pregunta
 SKIP_CB = re.compile(r"^s(\d+):(YES|NO)$")      # botones de la confirmación de /skip
 SAME_HOST_STALE = 5                             # lease_s * esto: tope de un lock de este equipo con pid vivo
 READ_ONLY = ("status", "budget", "log", "credit")          # se contestan desde el hilo, sin esperar al bucle
-QUEUED = ("pause", "resume", "skip", "retry", "revisar")    # las aplica el bucle entre etapas
+QUEUED = ("pause", "resume", "skip", "retry", "revisar", "stop")    # las aplica el bucle entre etapas
 CHANGING = ("resume", "retry", "skip", "revisar")           # las que hacen salir a `idle` de la espera
 YES = ("ok", "si", "sí", "s", "vale", "yes", "y", "aprobado")
 NO = ("no", "n", "rechazar", "rechazado")
@@ -46,6 +46,7 @@ HELP = ("Comandos:\n/status  fase, paso en curso y gasto de hoy\n/budget  gasto 
         "/skip F3-6  da el paso por hecho\n/retry [F3-6]  reencola pasos bloqueados\n"
         "/log F3-6  últimas 10 líneas del registro del paso\n"
         "/revisar F3-6 comentario  reabre el paso con tu comentario (decisiones que no te gustan)\n"
+        "/stop  termina la etapa en curso y cierra el piloto\n"
         "/credit  estado de los créditos de API\n/credit on  los reactiva tras agotarse (off: fuerza la suscripción)")
 
 
@@ -563,6 +564,8 @@ class Poller:
 # ---------- TelegramChannel ----------
 
 class TelegramChannel(Channel):
+    listens = True
+
     def __init__(self, api, inbox, chat_id, poller=None, poll_interval_s=5, sleep=time.sleep,
                  clock=time.monotonic):
         self.api, self.inbox, self.chat_id, self.poller = api, inbox, chat_id, poller
@@ -570,6 +573,10 @@ class TelegramChannel(Channel):
         self.ctl = None
         self._asking = False
         self._pause_requested = False
+        self._stop_requested = False
+
+    def stop_requested(self):
+        return self._stop_requested
 
     @classmethod
     def from_config(cls, cfg, root, db_path, reader, sleep=time.sleep, log=None):
@@ -652,6 +659,11 @@ class TelegramChannel(Channel):
             self.inbox.handle(row["id"])
             cmd = json.loads(row["payload"])
             name, args = cmd["name"], cmd["args"]
+            if name == "stop":
+                self._stop_requested = True
+                self._reply("Parando: termino la etapa en curso y salgo.")
+                applied.append("stop")
+                continue
             if self.ctl is None:
                 self._reply(f"/{name} recibida, pero no hay un bucle en marcha (sin bucle).")
                 continue
@@ -745,6 +757,8 @@ class TelegramChannel(Channel):
             self.flush()
             applied = self._apply_commands()
             self._discard_strays()
+            if self._stop_requested:
+                return False
             if any(n in CHANGING for n in applied):
                 return True
             self._sleep(self.poll_interval_s)
@@ -752,7 +766,7 @@ class TelegramChannel(Channel):
     def listen(self, stop=None):
         """Escucha órdenes sin ejecutar pasos (`telegram-listen`): /status, /budget, /log y las
         que se aplican entre etapas. Sigue hasta `stop.set()` o Ctrl+C (KeyboardInterrupt)."""
-        while stop is None or not stop.is_set():
+        while (stop is None or not stop.is_set()) and not self._stop_requested:  # /stop también sale
             self.pump()
             self._sleep(self.poll_interval_s)
 
@@ -767,7 +781,7 @@ class TelegramChannel(Channel):
                 self._apply_commands()
                 if done and done():
                     return "done", None
-                if self._pause_requested:
+                if self._pause_requested or self._stop_requested:
                     return None
                 if deadline is not None and self._clock() >= deadline:
                     return "timeout", None

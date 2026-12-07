@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# mas-start: arranca `mas run` en una sesión tmux llamada "mas", con el venv de MAS activado.
+# Si la sesión ya existe no hace nada. Los argumentos se pasan a `mas run` (p. ej. --phase F1).
+# Ver la sesión: `tmux attach -t mas` (Ctrl+B y luego D la suelta). Parar: /stop en Telegram o Ctrl+C dentro.
+set -euo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+VENV="${MAS_VENV:-$HOME/.venvs/mas}"
+SESSION="mas"
+
+if tmux has-session -t "$SESSION" 2>/dev/null; then
+    echo "La sesión tmux «$SESSION» ya existe: no hago nada (tmux attach -t $SESSION)."
+    exit 0
+fi
+if [ ! -f "$VENV/bin/activate" ]; then
+    echo "Falta el venv de MAS en $VENV. Créalo: python3 -m venv $VENV && $VENV/bin/pip install -e '$ROOT[dev]'" >&2
+    exit 1
+fi
+mkdir -p "$ROOT/runs"
+printf -v cmd '. %q && python -u -m mas run' "$VENV/bin/activate"
+for a in "$@"; do printf -v cmd '%s %q' "$cmd" "$a"; done
+tmux new-session -d -s "$SESSION" -c "$ROOT" "$cmd 2>&1 | tee -a runs/mas-start.log"
+echo "Arrancado en la sesión tmux «$SESSION»: tmux attach -t $SESSION (registro en runs/mas-start.log)."

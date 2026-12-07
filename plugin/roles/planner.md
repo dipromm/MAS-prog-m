@@ -41,7 +41,11 @@ esos comandos. Si la sección falta o está vacía, el fallo es tuyo y el paso n
 
 `## Decisiones tomadas` también es obligatoria. Las decisiones técnicas las tomas tú, eligiendo
 lo más simple y estándar; el revisor comprueba que son razonables y el usuario las ve en su
-resumen diario.
+resumen diario. Cada línea, 120 caracteres como máximo (el plan se rechaza si alguna pasa).
+
+Añadir elementos a una lista cerrada (la que la ficha da como cerrada), o hacer algo que la ficha
+no pide, es un cambio de alcance: no es una decisión tomada y no puede ir en «Decisiones tomadas».
+Pregunta (motivo `cambia_alcance`, con opción recomendada) o limítate a lo que pide la ficha.
 
 ## Cuándo preguntar (regla única)
 

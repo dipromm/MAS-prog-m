@@ -101,6 +101,10 @@ class ScriptChannel(Channel):
         self.on_manual = None
         self.pumps, self.on_pump = 0, None
         self.decisions, self.decide_with = [], []  # decide: (paso, Question, minutos por defecto)
+        self.stop, self.listens = False, False
+
+    def stop_requested(self):
+        return self.stop
 
     def decide(self, step_id, q, default_after_min=None):
         self.decisions.append((step_id, q, default_after_min))
@@ -948,7 +952,7 @@ def test_run_with_idle_waits_for_the_user_and_continues(world):
         return len(seen) == 1
     world.channel.idle = idle
     assert run_with_idle(loop, world.channel) == "done"
-    assert seen == ["blocked"]
+    assert seen == ["blocked", "done"]  # también espera tras terminar (se queda escuchando)
 
 
 def test_run_with_idle_stops_when_the_channel_does_not_wait(world):
@@ -1065,3 +1069,51 @@ def test_manual_step_is_skipped_from_the_phone_after_confirming(tgworld):
     assert "Paso manual F1-1" in texts and "saltado" in texts
 
 
+def plan_with_decisions(*lines):
+    return PLAN_OK.split("## Decisiones tomadas")[0] + "## Decisiones tomadas\n" + "".join(f"- {l}\n" for l in lines)
+
+
+def test_decision_line_over_120_characters_is_a_failed_plan(world):
+    bad = plan_with_decisions("x" * 121)
+    world.scenario(planner=[{"actions": [write_action("{runs}/plan.md", bad)]}, PLANNER_OK])
+    assert world.loop(THREE[:1]).run() == "done"
+    assert world.state.get("F1-1").attempts == 1
+    assert "120" in world.calls()[1]["stdin"]
+
+
+def test_decision_line_of_exactly_120_characters_is_fine(world):
+    ok = plan_with_decisions("y" * 120)
+    world.scenario(planner=[{"actions": [write_action("{runs}/plan.md", ok)]}])
+    assert world.loop(THREE[:1]).run() == "done" and world.state.get("F1-1").attempts == 0
+
+
+def test_run_with_idle_keeps_listening_after_everything_is_done(world):
+    loop = world.loop(THREE[:1])
+    seen = []
+
+    def idle(outcome):
+        seen.append(outcome)
+        return len(seen) == 1  # llega una orden; la segunda vez, /stop
+    world.channel.idle = idle
+    world.channel.listens = True
+    assert run_with_idle(loop, world.channel) == "done"
+    assert seen == ["done", "done"]
+    assert sum("sigo escuchando" in n.lower() and "/stop" in n for n in world.channel.notes) == 2
+
+
+def test_run_with_idle_says_nothing_if_the_channel_does_not_listen(world):
+    world.channel.idle = lambda outcome: False
+    assert run_with_idle(world.loop(THREE[:1]), world.channel) == "done"
+    assert not any("escuchando" in n.lower() for n in world.channel.notes)
+
+
+def test_stop_request_halts_before_the_next_stage(world):
+    world.channel.stop = True
+    assert world.loop(THREE[:1]).run() == "paused"
+    assert world.roles() == []
+
+
+def test_stop_request_halts_a_running_phase_between_stages(world):
+    world.channel.on_pump = lambda n: setattr(world.channel, "stop", n >= 5)  # tras planificar e implementar
+    assert world.loop().run() == "paused"
+    assert 0 < len(world.roles()) < 9

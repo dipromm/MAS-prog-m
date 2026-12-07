@@ -489,3 +489,18 @@ def test_diff_unknown_base_raises(tmp_path):
     repo = make_repo(tmp_path, {"a.txt": "x\n"})
     with pytest.raises(gates.GateError):
         gates.check_diff(repo, "no-existe")
+
+
+def test_target_python_is_used_for_pytest_when_configured(tmp_path, monkeypatch):
+    (tmp_path / "pyproject.toml").write_text("[tool.pytest.ini_options]\n", encoding="utf-8")
+    monkeypatch.delenv("MAS_TARGET_PYTHON", raising=False)
+    assert dict(gates.plan_check(tmp_path))["tests"][0] == sys.executable
+    monkeypatch.setenv("MAS_TARGET_PYTHON", "/otro/venv/bin/python")
+    assert dict(gates.plan_check(tmp_path))["tests"][0] == "/otro/venv/bin/python"
+
+
+def test_pytest_presence_is_checked_in_the_target_python(monkeypatch):
+    monkeypatch.setenv("MAS_TARGET_PYTHON", sys.executable)
+    assert gates._has_pytest() is True
+    monkeypatch.setenv("MAS_TARGET_PYTHON", sys.executable + "-no-existe")
+    assert gates._has_pytest() is False

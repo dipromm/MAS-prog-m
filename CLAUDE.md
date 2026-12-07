@@ -7,11 +7,19 @@ por Telegram. Diseño completo: `docs/plan-mas.md` (sección "Estructura").
 
 ## Comandos
 
+- `bin/mas-start [args]` — arranca `mas run` en una sesión tmux llamada `mas` con el venv de MAS (si ya existe, no hace nada). `tmux attach -t mas` para verla; registro en `runs/mas-start.log`
+- `python -m mas run` — recorre las fases; con `channel: telegram` no termina al acabar el trabajo ni al bloquearse: sigue escuchando (resumen diario y comandos) hasta `/stop` o Ctrl+C
 - `python -m mas status` — estado de los pasos (base SQLite en `runs/state.db`)
 - `python -m mas telegram-listen` — escucha en Telegram sin ejecutar pasos (con `channel: telegram`): prueba de `/status`
 - `python -m mas telegram-setup` — guarda en `.env` el chat ID del último mensaje al bot (token en `.env`, nunca versionado ni en logs)
 - `python -m pytest -q` — tests
 - `pip install -e .[dev]` — instalar en modo editable
+- `python scripts/sandbox_gitops.py --config config.sandbox.yaml` — prueba real de git y CI (fase, paso, push, PR, `gh run watch`; sin merge) contra el repo privado desechable `dipromm/MAS-sandbox`
+
+## Entorno
+
+- Un único venv para MAS: `~/.venvs/mas` (WSL2, `pip install -e '.[dev]'`). `bin/mas-start` lo activa; no hay otro.
+- El repo objetivo tiene el suyo (pytest, ruff, torch...): `paths.target_venv` en `config.yaml`. Va el primero en el `PATH` de hooks, puertas y sesiones de claude, y `mas-check` usa su python.
 
 ## Estructura
 

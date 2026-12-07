@@ -1032,3 +1032,26 @@ def test_summary_failure_does_not_kill_the_poller(w):
     poller.reader = Broken()
     poller.maybe_summary()
     assert w.fake.sent_texts() == []
+
+
+# ---------- /stop ----------
+
+def test_stop_is_acknowledged_and_idle_returns_false(w):
+    w.fake.add_message("/stop")
+    w.poller.poll_once()
+    assert "Se aplica" in w.fake.sent_texts()[-1]
+    assert w.chan.stop_requested() is False  # aún no se ha aplicado
+    assert w.chan.idle("done") is False
+    assert w.chan.stop_requested() is True
+    assert "/stop" in tg.HELP
+    assert any("Parando" in t for t in w.fake.sent_texts())
+
+
+def test_stop_while_a_question_waits_returns_none(w):
+    w.script.append(lambda: (w.fake.add_message("/stop"), w.poller.poll_once()))
+    assert w.chan.decide("F1-2", make_question(), 30) == (None, None)
+    assert w.chan.stop_requested() is True
+
+
+def test_telegram_channel_declares_that_it_listens(w):
+    assert w.chan.listens is True

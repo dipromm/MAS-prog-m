@@ -1,0 +1,65 @@
+# SANDBOX: copia de config.yaml para la prueba real de git y CI (scripts/sandbox_gitops.py) sobre un repo
+# privado desechable de GitHub. No ejecuta claude: solo gitops.
+# Rutas, modelos, presupuestos e intervalo de Telegram.
+# Para usar otro nombre de carpeta (p. ej. mas-prog-magic) cambia solo `paths.root`.
+paths:
+  root: /mnt/c/Proyectos/MAS-prog-m
+  target: ~/MAS-sandbox    # clon de dipromm/MAS-sandbox (repo privado desechable)
+  target_venv: ""
+  db: runs-sandbox/state.db
+  env: .env                 # TELEGRAM_BOT_TOKEN y TELEGRAM_CHAT_ID (no se versiona; puede ser una ruta fuera del repo)
+  runs: runs-sandbox                # runs/<paso>/ (plan.md, review.json...) y runs/pause.flag
+  ledger: ledger-sandbox.csv
+  plugin: plugin
+  protected: plugin/protected.json   # única lista de rutas protegidas (protect.py y gates.py)
+models:
+  planner: opus
+  reviewer: opus
+  implementer: sonnet
+  summarizer: haiku
+budgets:
+  step_usd: 3.0
+  phase_usd: 50.0
+  max_turns: 40
+  max_attempts: 3
+channel: telegram            # console | telegram
+telegram:
+  poll_interval_s: 5        # cada cuánto mira el bucle tu respuesta mientras espera
+  long_poll_s: 25           # espera de getUpdates en el hilo de sondeo
+  lock_lease_s: 120         # un solo proceso sondea; el lock de otra máquina caduca sin latido en esto
+  api_base: https://api.telegram.org
+runner:
+  claude: claude            # ejecutable (o ruta) de Claude Code
+  timeout_s: 1800           # tope por sesión
+  limit_margin_s: 60        # holgura tras la hora de reinicio del límite de uso
+  limit_fallback_s: 1800    # espera si no se puede leer la hora de reinicio
+  max_limit_waits: 5        # esperas seguidas antes de rendirse
+tools:                      # --allowedTools por rol
+  planner: [Read, Glob, Grep, Write]   # Write: solo runs/<paso>/ (plan.md, questions.md)
+  implementer: [Read, Glob, Grep, Edit, Write, Bash]
+  reviewer: [Read, Glob, Grep, Write, "Bash(git diff:*)", "Bash(git log:*)", "Bash(git show:*)"]
+  summarizer: [Read]
+loop:
+  max_fixes: 2              # rondas de cambios del revisor
+  extra_fixes: 2            # rondas extra automáticas si aún quedan fallos medium o high; después te pregunta
+  max_ci_failures: 3
+  merge_poll_s: 60          # cada cuánto mira si fusionaste el PR de la fase
+questions:
+  default_after_min: 30     # sin respuesta en estos minutos se aplica la recomendada (nunca en critical ni training)
+summary:
+  at: "21:00"               # hora del resumen diario por Telegram
+git:
+  remote: origin
+  main: main                # nunca se toca: ni commit, ni push, ni merge
+ci:
+  enabled: true            # el sandbox sí tiene CI
+  poll_s: 10
+  appear_timeout_s: 120     # espera a que aparezca la ejecución de CI tras el push
+gates:
+  timeout_s: 900
+credit:                     # MAS_ANTHROPIC_API_KEY en .env se gasta primero; al agotarse sigue la suscripción
+  exhausted_patterns:       # textos de claude que significan "saldo insuficiente" (sin distinguir mayúsculas)
+    - Credit balance is too low
+    - credit balance
+    - insufficient credit
+    - out of credits

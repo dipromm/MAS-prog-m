@@ -144,9 +144,27 @@ def cmd_resume(args):
     return 0
 
 
+def activate_target_venv(cfg):
+    """`paths.target_venv`: el venv del repo objetivo (pytest, ruff, torch...). Va el primero en el PATH, así lo ven
+    los hooks, las puertas y las sesiones de claude, y `MAS_TARGET_PYTHON` dice qué python usa mas-check."""
+    raw = (cfg.get("paths") or {}).get("target_venv") or ""
+    if not raw:
+        return
+    venv = Path(raw)
+    bindir = venv / ("Scripts" if sys.platform == "win32" else "bin")
+    exe = bindir / ("python.exe" if sys.platform == "win32" else "python")
+    if not exe.exists():
+        raise ConfigError(f"paths.target_venv: no encuentro el intérprete en {exe}. Crea el venv del repo objetivo "
+                          "(python -m venv <ruta> && <ruta>/bin/pip install -e '.[dev]') o deja la clave vacía.")
+    os.environ["PATH"] = f"{bindir}{os.pathsep}{os.environ.get('PATH', '')}"
+    os.environ["VIRTUAL_ENV"] = str(venv)
+    os.environ["MAS_TARGET_PYTHON"] = str(exe)
+
+
 def build_loop(args, st, channel):
     """Bucle con la configuración real: Runner de claude, GitOps sobre el repo objetivo y política."""
     cfg = args.cfg
+    activate_target_venv(cfg)
     steps = load_steps(args)
     classes = load_policy(args, steps)
     timeline.sync_state(st, steps)
@@ -174,16 +192,23 @@ def build_channel(args):
 
 
 def cmd_run(args):
+    """Recorre las fases. Con Telegram no termina al acabar el trabajo ni al bloquearse: sigue escuchando
+    (resumen diario y comandos) hasta /stop o Ctrl+C."""
     channel = build_channel(args)
     try:
         channel.start()
         with State(args.db) as st:
             loop = build_loop(args, st, channel)
-            outcome = run_with_idle(loop, channel, only_phase=args.phase)
+            try:
+                outcome = run_with_idle(loop, channel, only_phase=args.phase)
+            except KeyboardInterrupt:
+                print("Parado.")
+                return 0
+        stopped = channel.stop_requested()
     finally:
         channel.close()
     print(f"Resultado: {outcome}")
-    return 0 if outcome == DONE else 1
+    return 0 if outcome == DONE or stopped else 1
 
 
 def cmd_step(args):

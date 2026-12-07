@@ -352,3 +352,77 @@ def test_api_key_comes_from_env_file_or_environment(tmp_path, monkeypatch):
     assert cli.load_api_key(cfg) == "sk-ant-entorno"
     monkeypatch.setenv("MAS_ANTHROPIC_API_KEY", "  ")
     assert cli.load_api_key(cfg) == "sk-ant-fichero"
+
+
+class _Chan:
+    def __init__(self, stop=False):
+        self.stop = stop
+
+    def start(self):
+        return True
+
+    def close(self):
+        pass
+
+    def stop_requested(self):
+        return self.stop
+
+
+def test_run_exits_cleanly_on_ctrl_c(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(cli, "build_channel", lambda a: _Chan())
+    monkeypatch.setattr(cli, "build_loop", lambda a, st, ch: object())
+
+    def boom(*a, **k):
+        raise KeyboardInterrupt
+    monkeypatch.setattr(cli, "run_with_idle", boom)
+    assert cli.main(["--db", str(tmp_path / "x.db"), "run"]) == 0
+    assert "Parado" in capsys.readouterr().out
+
+
+def test_run_after_the_stop_command_exits_zero(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli, "build_channel", lambda a: _Chan(stop=True))
+    monkeypatch.setattr(cli, "build_loop", lambda a, st, ch: object())
+    monkeypatch.setattr(cli, "run_with_idle", lambda *a, **k: "paused")
+    assert cli.main(["--db", str(tmp_path / "x.db"), "run"]) == 0
+
+
+def _clean_env(monkeypatch, *names):
+    """Quita las variables y deja a monkeypatch restaurarlas (si no existían, las borra al terminar)."""
+    for n in names:
+        monkeypatch.setenv(n, "x")
+        monkeypatch.delenv(n)
+
+
+def _fake_venv(tmp_path):
+    import sys
+    bindir = tmp_path / "venv" / ("Scripts" if sys.platform == "win32" else "bin")
+    bindir.mkdir(parents=True)
+    exe = bindir / ("python.exe" if sys.platform == "win32" else "python")
+    exe.write_text("", encoding="utf-8")
+    return tmp_path / "venv", bindir, exe
+
+
+def test_target_venv_goes_first_in_path_and_sets_the_python_for_the_gates(tmp_path, monkeypatch):
+    import os
+    venv, bindir, exe = _fake_venv(tmp_path)
+    monkeypatch.setenv("PATH", "/usr/bin")
+    _clean_env(monkeypatch, "VIRTUAL_ENV", "MAS_TARGET_PYTHON")
+    cli.activate_target_venv({"paths": {"target_venv": str(venv)}})
+    assert os.environ["PATH"].split(os.pathsep)[0] == str(bindir)
+    assert os.environ["MAS_TARGET_PYTHON"] == str(exe) and os.environ["VIRTUAL_ENV"] == str(venv)
+
+
+def test_no_target_venv_changes_nothing(monkeypatch):
+    import os
+    monkeypatch.setenv("PATH", "/usr/bin")
+    _clean_env(monkeypatch, "VIRTUAL_ENV", "MAS_TARGET_PYTHON")
+    cli.activate_target_venv({"paths": {"target_venv": ""}})
+    cli.activate_target_venv({"paths": {}})
+    assert os.environ["PATH"] == "/usr/bin" and "MAS_TARGET_PYTHON" not in os.environ
+
+
+def test_missing_target_venv_is_a_clear_error(tmp_path):
+    import pytest
+    with pytest.raises(cli.ConfigError) as e:
+        cli.activate_target_venv({"paths": {"target_venv": str(tmp_path / "no-existe")}})
+    assert "target_venv" in str(e.value) and "no-existe" in str(e.value)

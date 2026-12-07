@@ -30,6 +30,7 @@ STATUS_OF = {"prepare": "planning", "plan": "planning", "approve": "planning", "
              "gates": "running", "commit": "running", "review": "review", "ci": "running",
              "finish": "running"}
 SUMMARY_LINES = 200  # últimas líneas de un fallo que se pasan al resumidor
+MAX_DECISION_CHARS = 120  # por línea de `## Decisiones tomadas`
 QUESTION_RETRIES = 2  # veces que una pregunta mal formada vuelve al agente antes de aplicar la recomendada
 _DECISIONS_RE = re.compile(r"^##\s+Decisiones tomadas\s*$", re.M | re.I)
 _HEADING_RE = re.compile(r"^##\s", re.M)
@@ -122,6 +123,10 @@ class Loop:
 
     def paused(self):
         return self.pause_flag.exists()
+
+    def _halt(self):
+        """¿Hay que parar entre etapas? Pausa (/pause) o /stop del canal."""
+        return self.paused() or bool(getattr(self.channel, "stop_requested", lambda: False)())
 
     def runs_dir(self, step):
         return (self.runs / step.id).resolve()
@@ -364,7 +369,7 @@ class Loop:
             stage = self.state.get(step_id).stage or "prepare"
             while True:
                 self.channel.pump()  # órdenes del móvil (/pause, /skip...) entre etapas
-                if self.paused():
+                if self._halt():
                     return PAUSED
                 if self._status(step_id) in FINISHED:  # /skip lo dio por resuelto
                     return DONE
@@ -396,6 +401,11 @@ class Loop:
         fault = gates.plan_fault(text)
         if fault is None and decisions_section(text) is None:
             return "plan.md no tiene la sección `## Decisiones tomadas` (pon `- Ninguna.` si no tomaste ninguna)"
+        if fault is None:
+            long = [d for d in decisions_of(text) if len(d) > MAX_DECISION_CHARS]
+            if long:
+                return (f"una línea de `## Decisiones tomadas` tiene {len(long[0])} caracteres (máximo "
+                        f"{MAX_DECISION_CHARS}): «{long[0][:50]}…». Acórtala.")
         return fault
 
     def _record_decisions(self, step):
@@ -616,7 +626,7 @@ class Loop:
             return DONE  # hecha desde el timeline: no hay nada que fusionar
         while True:
             self.channel.pump()
-            if self.paused():
+            if self._halt():
                 return PAUSED
             runnable = self._runnable(steps)
             for s in runnable:  # los manuales se avisan en cuanto se pueden hacer, sin parar el resto
@@ -687,7 +697,7 @@ class Loop:
             warn = f" Ojo: hay pasos saltados sin hacer: {', '.join(skipped)}." if skipped else ""
             self.channel.notify(f"Fase {phase} terminada: el PR a main está listo para que lo fusiones. "
                                 f"{url}{warn}")
-            if not self.ops.wait_merged(phase, merge_poll_s=self.merge_poll_s, stop=self.paused):
+            if not self.ops.wait_merged(phase, merge_poll_s=self.merge_poll_s, stop=self._halt):
                 return PAUSED
             self.state.set_phase(phase, "merged")
             self.channel.notify(f"Fase {phase} fusionada en main.")
@@ -698,11 +708,16 @@ class Loop:
 
 
 def run_with_idle(loop, channel, only_phase=None):
-    """`loop.run` y, si se para (bloqueado o en pausa), espera órdenes del usuario por el canal.
+    """`loop.run` y, al pararse (todo hecho, bloqueado o en pausa), sigue escuchando por el canal.
 
-    `channel.idle(resultado)` devuelve True cuando llegó /resume, /retry o /skip; con False
-    (consola) no espera y se devuelve el resultado."""
+    `channel.idle(resultado)` devuelve True cuando llegó una orden que cambia algo (/resume, /retry,
+    /skip, /revisar) y el bucle vuelve a mirar; con False (/stop, o la consola, que no espera) se
+    devuelve el resultado. Con Telegram se queda escuchando (resumen diario y comandos incluidos)
+    hasta /stop o Ctrl+C, también cuando ya no hay trabajo."""
     while True:
         outcome = loop.run(only_phase=only_phase)
-        if outcome == DONE or not channel.idle(outcome):
+        if outcome == DONE and getattr(channel, "listens", False):
+            channel.notify("Sin trabajo pendiente: todo hecho. Sigo escuchando (resumen diario y "
+                           "comandos); /stop para salir.")
+        if not channel.idle(outcome):
             return outcome

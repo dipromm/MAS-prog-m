@@ -3,6 +3,7 @@
 paths:
   root: /mnt/c/Proyectos/MAS-prog-m
   target: /mnt/c/Proyectos/magic
+  target_venv: ""            # venv del repo objetivo (pytest, ruff, torch...); en WSL2 uno de Linux, p. ej. ~/magic/.venv. Vacío: el de MAS
   db: runs/state.db
   env: .env                 # TELEGRAM_BOT_TOKEN y TELEGRAM_CHAT_ID (no se versiona; puede ser una ruta fuera del repo)
   runs: runs                # runs/<paso>/ (plan.md, review.json...) y runs/pause.flag

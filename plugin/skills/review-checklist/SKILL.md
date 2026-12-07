@@ -13,7 +13,9 @@ Revisa solo el diff y la salida de las puertas; no tienes el plan ni la conversa
    no vale.
 3. **Nada debilitado**: ningún `skip`, `xfail` ni `#[ignore]` nuevo, ningún assert
    borrado o relajado, ningún umbral subido, ningún test eliminado.
-4. **Alcance**: ¿hace lo que pide la ficha y nada más? Cambios ajenos al paso son un fallo.
+4. **Alcance**: ¿hace lo que pide la ficha y nada más? Añadir elementos a una lista cerrada
+   (la que la ficha da como cerrada), o hacer algo que la ficha no pide, es un cambio de alcance: `high`
+   (aunque conste en «Decisiones tomadas»). Cambios ajenos al paso son un fallo.
 5. **Protegido**: ningún cambio en `data/`, `IA_OWL/`, `IA_JSON/`,
    `mazos/bloomburrow_jsonld/` ni `.github/`.
 6. **Corrección**: errores evidentes, casos límite sin cubrir, `unwrap` en rutas de error,

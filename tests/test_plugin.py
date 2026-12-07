@@ -141,3 +141,20 @@ def test_reviewer_checks_the_decisions():
     for doc in (("plugin", "roles", "reviewer.md"), ("plugin", "skills", "review-checklist", "SKILL.md")):
         text = read(*doc).lower()
         assert "decisiones tomadas" in text and "razonables" in text, doc
+
+
+def test_scope_change_is_a_high_issue_for_the_reviewer():
+    for doc in (("plugin", "roles", "reviewer.md"), ("plugin", "skills", "review-checklist", "SKILL.md")):
+        text = read(*doc).lower()
+        assert "lista cerrada" in text and "cambio de alcance" in text, doc
+        assert "high" in text.split("cambio de alcance")[1][:200], doc  # el cambio de alcance es high
+
+
+def test_planner_cannot_take_a_scope_change_as_a_decision():
+    text = read("plugin", "roles", "planner.md").lower()
+    assert "lista cerrada" in text and "cambia_alcance" in text
+    assert "no es una decisión tomada" in text or "no puede ir en decisiones tomadas" in text
+
+
+def test_planner_limits_each_decision_to_120_characters():
+    assert "120 caracteres" in read("plugin", "roles", "planner.md")

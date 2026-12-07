@@ -2,3 +2,5 @@
 bin/mas-check text eol=lf
 bin/mas-test text eol=lf
 bin/*.cmd text eol=crlf
+# El script de arranque lo ejecuta bash en WSL2: siempre con LF aunque se clone en Windows.
+bin/mas-start text eol=lf

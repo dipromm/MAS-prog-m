@@ -9,6 +9,12 @@ from mas import questions
 
 
 class Channel:
+    listens = False  # True si `idle` se queda escuchando órdenes (Telegram)
+
+    def stop_requested(self):
+        """¿Ha pedido el usuario parar el piloto (/stop)? El bucle lo mira entre etapas."""
+        return False
+
     def notify(self, text):
         """Aviso sin respuesta."""
         raise NotImplementedError

@@ -4,6 +4,7 @@
 paths:
   root: /mnt/c/Proyectos/MAS-prog-m
   target: ~/magic-ensayo   # worktree de ~/magic (rama ensayo/base); nunca ~/magic ni C:\Proyectos\magic
+  target_venv: ~/magic-ensayo/.venv   # el que tiene pytest, ruff y torch
   db: runs-ensayo/state.db   # separado del real
   env: .env                 # TELEGRAM_BOT_TOKEN y TELEGRAM_CHAT_ID (no se versiona; puede ser una ruta fuera del repo)
   runs: runs-ensayo                # runs/<paso>/ (plan.md, review.json...) y runs/pause.flag

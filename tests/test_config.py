@@ -5,7 +5,7 @@ import yaml
 from mas.cli import ROOT
 
 EXPECTED = {
-    "paths": ["root", "target", "db", "env", "runs", "ledger", "plugin", "protected"],
+    "paths": ["root", "target", "target_venv", "db", "env", "runs", "ledger", "plugin", "protected"],
     "models": ["planner", "reviewer", "implementer", "summarizer"],
     "budgets": ["step_usd", "phase_usd", "max_turns", "max_attempts"],
     "telegram": ["poll_interval_s", "long_poll_s", "lock_lease_s", "api_base"],
@@ -61,3 +61,13 @@ def test_ensayo_config_has_the_same_keys_and_is_isolated_from_the_real_one(cfg):
     for k in ("db", "runs", "ledger"):  # el ensayo no mezcla estado ni ledger con los reales
         assert ens["paths"][k] != cfg["paths"][k]
     assert ens["git"]["remote"] != "origin"  # no empuja a GitHub
+
+
+def test_sandbox_config_has_the_same_keys_and_never_targets_magic(cfg):
+    sb = yaml.safe_load((ROOT / "config.sandbox.yaml").read_text(encoding="utf-8"))
+    assert {s: set(v) for s, v in sb.items() if isinstance(v, dict)} == \
+        {s: set(v) for s, v in cfg.items() if isinstance(v, dict)}
+    assert "sandbox" in sb["paths"]["target"].lower() and "magic" not in sb["paths"]["target"].lower()
+    assert sb["ci"]["enabled"] is True and sb["git"]["remote"] == "origin"
+    for k in ("db", "runs", "ledger"):
+        assert sb["paths"][k] != cfg["paths"][k]

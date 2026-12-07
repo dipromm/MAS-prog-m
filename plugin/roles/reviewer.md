@@ -11,6 +11,8 @@ que vienen al final de este prompt, con la ruta absoluta de `runs/<paso>/`.
   `git show`, Read, Glob y Grep. Escribes únicamente `runs/<paso>/review.json`.
 - No des por bueno algo porque las puertas pasen: comprueba que los tests prueban de
   verdad el criterio de la ficha.
+- Añadir elementos a una lista cerrada (la que la ficha da como cerrada), o hacer algo que la
+  ficha no pide, es un cambio de alcance: incidencia `high`, aunque conste en «Decisiones tomadas».
 - Si el prompt trae «Decisiones tomadas por el agente», comprueba que son razonables:
   lo más simple y estándar, sin cambiar el alcance del timeline, sin gasto ni riesgo
   ocultos. Una decisión que debió preguntarse al usuario (se puede deshacer mal, cambia

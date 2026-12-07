@@ -120,8 +120,19 @@ def required_tools(repo, tests_only=False):
     return tools
 
 
+def _python():
+    """Intérprete para pytest: el del venv del repo objetivo (MAS_TARGET_PYTHON) o el de este proceso."""
+    return os.environ.get("MAS_TARGET_PYTHON") or sys.executable
+
+
 def _has_pytest():
-    return importlib.util.find_spec("pytest") is not None
+    target = os.environ.get("MAS_TARGET_PYTHON")
+    if not target:
+        return importlib.util.find_spec("pytest") is not None
+    try:
+        return subprocess.run([target, "-c", "import pytest"], capture_output=True, timeout=60).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
 
 
 def plan_check(repo, test_args=(), only_fast=True):
@@ -143,7 +154,7 @@ def plan_check(repo, test_args=(), only_fast=True):
                   ("lint", ["ruff", "check", "-q"])]
     if _uses_pytest(repo):
         extra = list(test_args) or (["-m", "fast"] if only_fast and _pytest_fast(repo) else [])
-        steps.append(("tests", [sys.executable, "-m", "pytest", "-q", "--tb=short",
+        steps.append(("tests", [_python(), "-m", "pytest", "-q", "--tb=short",
                                 "-p", "no:cacheprovider", *extra]))
     return steps
 
