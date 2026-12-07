@@ -128,3 +128,49 @@ def test_credit_flag_defaults_to_available_and_persists(tmp_path):
         assert st.credit_exhausted() is True
         st.set_credit_exhausted(False)
         assert st.credit_exhausted() is False
+
+
+def test_done_steps_record_when_they_finished(tmp_path):
+    from datetime import datetime
+    with State(tmp_path / "s.db") as st:
+        st.add("F1-1"); st.add("F1-2"); st.add("F1-3")
+        st.now = lambda: datetime(2026, 12, 7, 10, 0)
+        st.set_status("F1-1", "done")
+        st.now = lambda: datetime(2026, 12, 8, 9, 0)
+        st.set_status("F1-2", "done")
+        st.set_status("F1-3", "running")
+        day = (datetime(2026, 12, 7), datetime(2026, 12, 8))
+        assert st.done_between(*day) == ["F1-1"]
+        assert st.done_between(datetime(2026, 12, 8), datetime(2026, 12, 9)) == ["F1-2"]
+
+
+def test_decisions_are_stored_replaced_per_source_and_listed_by_day(tmp_path):
+    from datetime import datetime
+    with State(tmp_path / "s.db") as st:
+        st.now = lambda: datetime(2026, 12, 7, 10, 0)
+        st.add_decision("F1-2", "planner", "Usa YAML en vez de TOML.")
+        st.add_decision("F1-2", "loop", "Aprobado con 3 observaciones menores.")
+        st.replace_decisions("F1-2", "planner", ["Una nueva.", "Otra más."])
+        st.now = lambda: datetime(2026, 12, 8, 10, 0)
+        st.add_decision("F1-3", "planner", "Mañana.")
+        day = (datetime(2026, 12, 7), datetime(2026, 12, 8))
+        got = st.decisions_between(*day)
+        assert [(s, src, t) for s, src, t, _ in got] == [
+            ("F1-2", "loop", "Aprobado con 3 observaciones menores."),
+            ("F1-2", "planner", "Una nueva."), ("F1-2", "planner", "Otra más.")]
+        assert len(st.decisions_between(datetime(2026, 12, 8), datetime(2026, 12, 9))) == 1
+        st.replace_decisions("F1-2", "planner", [])
+        assert len(st.decisions_between(*day)) == 1
+
+
+def test_old_database_gets_the_new_columns_and_tables(tmp_path):
+    import sqlite3
+    db = sqlite3.connect(tmp_path / "old.db")
+    db.execute("CREATE TABLE steps (id TEXT PRIMARY KEY, status TEXT NOT NULL DEFAULT 'pending', "
+               "attempts INTEGER NOT NULL DEFAULT 0, cost REAL NOT NULL DEFAULT 0)")
+    db.execute("INSERT INTO steps (id, status) VALUES ('F1-1', 'done')")
+    db.commit(); db.close()
+    with State(tmp_path / "old.db") as st:
+        assert st.get("F1-1").status == "done"
+        st.set_status("F1-1", "pending")
+        st.add_decision("F1-1", "planner", "x")

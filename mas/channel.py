@@ -5,6 +5,9 @@ el piloto a mano en una terminal (avisos por pantalla, respuestas por teclado).
 """
 
 
+from mas import questions
+
+
 class Channel:
     def notify(self, text):
         """Aviso sin respuesta."""
@@ -13,6 +16,16 @@ class Channel:
     def ask(self, step_id, question, options):
         """Pregunta con opciones [(letra, texto)]. Devuelve la letra elegida o None si no responde."""
         raise NotImplementedError
+
+    def decide(self, step_id, q, default_after_min=None):
+        """Pregunta validada (`questions.Question`). Devuelve (respuesta, fuente): la clave de la opción
+        o el texto libre, y la fuente `user`, `text` o `default` (se aplicó la recomendada porque no
+        hubo respuesta en `default_after_min`; None = sin límite). (None, None) si el usuario pausa.
+        Por defecto cae en `ask` con las opciones (la recomendada primero)."""
+        text, _ = questions.render(q, step_id)
+        short = "\n".join(text.splitlines()[:3])
+        answer = self.ask(step_id, short, [(o.key, o.text) for o in questions.ordered(q)])
+        return (answer, "user") if answer else (None, None)
 
     def approve(self, step_id, text):
         """Enseña `text` (el plan) y espera el OK. True si lo da, False si no."""

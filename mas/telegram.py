@@ -23,25 +23,29 @@ import urllib.error
 import urllib.request
 import uuid
 from contextlib import closing
+from datetime import datetime
 from pathlib import Path
 
+from mas import questions
 from mas.channel import Channel
 
 LIMIT = 4096          # caracteres máximos por mensaje de Telegram
 OUTBOX_MAX = 200      # mensajes pendientes de enviar que se conservan si Telegram no responde
 DEFAULT_BASE = "https://api.telegram.org"
 STEP_RE = re.compile(r"^F\d+-\d+[a-z]?$")
+DETAILS, PAUSE = "DET", "PAUSE"                 # botones fijos de cada pregunta
 SKIP_CB = re.compile(r"^s(\d+):(YES|NO)$")      # botones de la confirmación de /skip
 SAME_HOST_STALE = 5                             # lease_s * esto: tope de un lock de este equipo con pid vivo
 READ_ONLY = ("status", "budget", "log", "credit")          # se contestan desde el hilo, sin esperar al bucle
-QUEUED = ("pause", "resume", "skip", "retry")    # las aplica el bucle entre etapas
-CHANGING = ("resume", "retry", "skip")           # las que hacen salir a `idle` de la espera
+QUEUED = ("pause", "resume", "skip", "retry", "revisar")    # las aplica el bucle entre etapas
+CHANGING = ("resume", "retry", "skip", "revisar")           # las que hacen salir a `idle` de la espera
 YES = ("ok", "si", "sí", "s", "vale", "yes", "y", "aprobado")
 NO = ("no", "n", "rechazar", "rechazado")
 HELP = ("Comandos:\n/status  fase, paso en curso y gasto de hoy\n/budget  gasto frente a presupuestos\n"
         "/pause  para al terminar la etapa en curso\n/resume  quita la pausa\n"
         "/skip F3-6  da el paso por hecho\n/retry [F3-6]  reencola pasos bloqueados\n"
         "/log F3-6  últimas 10 líneas del registro del paso\n"
+        "/revisar F3-6 comentario  reabre el paso con tu comentario (decisiones que no te gustan)\n"
         "/credit  estado de los créditos de API\n/credit on  los reactiva tras agotarse (off: fuerza la suscripción)")
 
 
@@ -401,8 +405,10 @@ def _chat_of(update):
 
 
 class Poller:
-    def __init__(self, api, inbox, chat_id, reader, long_poll_s=25, log=None, lock_lease_s=120):
+    def __init__(self, api, inbox, chat_id, reader, long_poll_s=25, log=None, lock_lease_s=120,
+                 now=datetime.now):
         self.api, self.inbox, self.chat_id, self.reader = api, inbox, str(chat_id), reader
+        self.now = now
         self.long_poll_s = long_poll_s
         self.log = log or _stderr_log
         self.lock_lease_s = lock_lease_s
@@ -489,6 +495,19 @@ class Poller:
             text = f"No pude leer el dato: {type(e).__name__}"
         self._reply(text)
 
+    def maybe_summary(self):
+        """Envía el resumen diario cuando el lector dice que toca (hora de config.yaml, una vez al día)."""
+        fn = getattr(self.reader, "summary_if_due", None)
+        if fn is None:
+            return
+        try:
+            text = fn(self.now())
+        except Exception as e:  # base bloqueada u otro fallo: el hilo no muere
+            self.log(f"no se pudo preparar el resumen diario: {type(e).__name__}")
+            return
+        if text:
+            self._reply(text)
+
     def _reply(self, text):
         """Contesta al chat; si Telegram no responde, lo deja en la cola de salida."""
         for part in split_message(text):
@@ -528,6 +547,7 @@ class Poller:
             except Exception as e:  # nada debe matar el hilo
                 self._failed = True
                 self.log(f"error en el sondeo: {type(e).__name__}")
+            self.maybe_summary()
             if self._failed:
                 self._stop.wait(1.0)
 
@@ -543,9 +563,10 @@ class Poller:
 # ---------- TelegramChannel ----------
 
 class TelegramChannel(Channel):
-    def __init__(self, api, inbox, chat_id, poller=None, poll_interval_s=5, sleep=time.sleep):
+    def __init__(self, api, inbox, chat_id, poller=None, poll_interval_s=5, sleep=time.sleep,
+                 clock=time.monotonic):
         self.api, self.inbox, self.chat_id, self.poller = api, inbox, chat_id, poller
-        self.poll_interval_s, self._sleep = poll_interval_s, sleep
+        self.poll_interval_s, self._sleep, self._clock = poll_interval_s, sleep, clock
         self.ctl = None
         self._asking = False
         self._pause_requested = False
@@ -654,6 +675,12 @@ class TelegramChannel(Channel):
                         self._reply("Uso: /retry [F3-6]")
                         continue
                     self._reply(self.ctl.retry(args or None))
+                elif name == "revisar":
+                    step_id, _, comment = args.partition(" ")
+                    if not STEP_RE.match(step_id) or not comment.strip():
+                        self._reply("Uso: /revisar F3-6 lo que no te gusta")
+                        continue
+                    self._reply(self.ctl.reopen(step_id, comment.strip()))
             except Exception as e:
                 self._reply(f"No pude aplicar /{name}: {type(e).__name__}: {e}")
                 continue
@@ -703,6 +730,8 @@ class TelegramChannel(Channel):
             self.inbox.handle(row["id"])
             if row["kind"] == "text":
                 self._reply("No hay ninguna pregunta pendiente.")
+            else:
+                self._stale(json.loads(row["payload"]))
 
     def pump(self):
         """Entre etapas del bucle: reintenta lo pendiente de enviar y aplica las órdenes recibidas."""
@@ -728,7 +757,7 @@ class TelegramChannel(Channel):
             self._sleep(self.poll_interval_s)
 
     # --- preguntas ---
-    def _wait(self, qid, since, on_text, done=None):
+    def _wait(self, qid, since, on_text, done=None, on_callback=None, deadline=None):
         """Espera la respuesta a la pregunta `qid`. Devuelve ("callback", valor), ("text", valor) o None
         si el usuario pide pausa. `done()` permite terminar por otra vía (p. ej. /skip de un manual)."""
         self._asking, self._pause_requested = True, False
@@ -740,6 +769,8 @@ class TelegramChannel(Channel):
                     return "done", None
                 if self._pause_requested:
                     return None
+                if deadline is not None and self._clock() >= deadline:
+                    return "timeout", None
                 for row in self.inbox.pending(after_id=since, kinds=("callback", "text")):
                     payload = json.loads(row["payload"])
                     if row["kind"] == "callback" and SKIP_CB.match(payload.get("data", "")):
@@ -748,8 +779,12 @@ class TelegramChannel(Channel):
                     if row["kind"] == "callback":
                         m = re.match(rf"^q{qid}:(.+)$", payload.get("data", ""))
                         if m:
+                            res = on_callback(m.group(1)) if on_callback else ("callback", m.group(1))
+                            if res is None:
+                                continue
                             self._clear_buttons(payload.get("message_id"))
-                            return "callback", m.group(1)
+                            return res
+                        self._stale(payload)
                     else:
                         hit = on_text(payload["text"])
                         if hit is not None:
@@ -757,6 +792,12 @@ class TelegramChannel(Channel):
                 self._sleep(self.poll_interval_s)
         finally:
             self._asking = False
+
+    def _stale(self, payload):
+        """Pulsación de una pregunta que ya nadie espera: se explica y se quitan los botones."""
+        if re.match(r"^q\d+:", payload.get("data", "")):
+            self._clear_buttons(payload.get("message_id"))
+            self._reply("Esa pregunta ya no está activa.")
 
     def _clear_buttons(self, message_id):
         if message_id is None:
@@ -780,6 +821,31 @@ class TelegramChannel(Channel):
         since = self._ask_message(body, [(l, f"{l}: {t}") for l, t in options], qid)
         result = self._wait(qid, since, on_text=lambda t: t)
         return result[1] if result else None
+
+    def decide(self, step_id, q, default_after_min=None):
+        """Pregunta con el formato fijo: botones de las opciones (la recomendada primero), «Ver detalles» y
+        «Pausar». Sin respuesta en `default_after_min` aplica la recomendada y avisa en una línea."""
+        qid = self.inbox.next_qid()
+        text, buttons = questions.render(q, step_id)
+        since = self._ask_message(text, buttons + [(DETAILS, "Ver detalles"), (PAUSE, "Pausar")], qid)
+        deadline = self._clock() + default_after_min * 60 if default_after_min else None
+
+        def on_callback(value):
+            if value == DETAILS:
+                self._reply(questions.details_text(q, step_id))
+                return None  # sigue esperando
+            if value == PAUSE:
+                return ("pause", None)
+            return ("callback", value.upper()) if q.option(value) else None
+        result = self._wait(qid, since, on_text=lambda t: t, on_callback=on_callback, deadline=deadline)
+        if result is None or result[0] == "pause":
+            return None, None
+        kind, value = result
+        if kind == "timeout":
+            rec = q.option(q.recommended)
+            self.notify(f"{step_id}: sin respuesta en {default_after_min} min; apliqué la recomendada: {rec.text}.")
+            return q.recommended, "default"
+        return value, ("text" if kind == "text" else "user")
 
     def approve(self, step_id, text):
         qid = self.inbox.next_qid()

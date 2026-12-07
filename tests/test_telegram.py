@@ -37,6 +37,12 @@ class Reader:
     def credit(self, arg):
         return f"CRÉDITO[{arg}]"
 
+    def __init__(self):
+        self.summaries = []
+
+    def summary_if_due(self, now):
+        return self.summaries.pop(0) if self.summaries else None
+
 
 class Ctl:
     """Controlador de pega: guarda lo que el canal le pide al bucle."""
@@ -66,6 +72,10 @@ class Ctl:
 
     def dependents(self, step_id):
         return self.deps.get(step_id, [])
+
+    def reopen(self, step_id, comment):
+        self.calls.append(("reopen", step_id, comment))
+        return f"{step_id} reabierto."
 
 
 @pytest.fixture
@@ -104,7 +114,9 @@ def make_poller(w, **kw):
 
 
 def button_data(fake, row=0):
-    return fake.calls("sendMessage")[-1]["reply_markup"]["inline_keyboard"][row][0]["callback_data"]
+    """Botón de la última pregunta enviada (los avisos sin botones, p. ej. «ya no está activa», se saltan)."""
+    last = [c for c in fake.calls("sendMessage") if "reply_markup" in c][-1]
+    return last["reply_markup"]["inline_keyboard"][row][0]["callback_data"]
 
 
 # ---------- .env ----------
@@ -876,3 +888,147 @@ def test_credit_command_is_answered_immediately_through_the_reader(w):
     w.poller.poll_once()
     assert w.fake.sent_texts() == ["CRÉDITO[on]", "CRÉDITO[]"]
     assert "/credit on" in tg.HELP
+
+
+# ---------- decide: preguntas con formato fijo, "Ver detalles", "Pausar" y respuesta por defecto ----------
+
+def make_question(**over):
+    import yaml
+    from mas import questions
+    data = {"titulo": "Alcance del paso", "problema": "La ficha admite dos formas de hacerlo.",
+            "por_que_importa": "Cada forma cambia lo que se entrega.", "motivo_para_preguntar": "cambia_alcance",
+            "recomendada": "B",
+            "opciones": [{"clave": "A", "texto": "Hacer lo mínimo", "consecuencia": "Se entrega lo que pide la ficha."},
+                         {"clave": "B", "texto": "Hacer más", "consecuencia": "Se amplía el alcance del paso."}],
+            "detalles": "mod.py y esquema JSON: detalle técnico libre."}
+    data.update(over)
+    return questions.parse(yaml.safe_dump(data, allow_unicode=True, sort_keys=False))
+
+
+def rows(fake):
+    return [r[0] for r in fake.calls("sendMessage")[0]["reply_markup"]["inline_keyboard"]]
+
+
+def press(w, label_start):
+    sent = w.fake.calls("sendMessage")[0]
+    for r in sent["reply_markup"]["inline_keyboard"]:
+        if r[0]["text"].startswith(label_start):
+            w.fake.add_callback(r[0]["callback_data"])
+            w.poller.poll_once()
+            return
+    raise AssertionError(label_start)
+
+
+def test_decide_builds_message_and_buttons_only_from_the_question_fields(w):
+    w.script.append(lambda: press(w, "Hacer más"))
+    assert w.chan.decide("F1-2", make_question(), 30) == ("B", "user")
+    sent = w.fake.calls("sendMessage")[0]
+    lines = sent["text"].splitlines()
+    assert lines[0] == "F1-2 · Alcance del paso" and lines[1] == "La ficha admite dos formas de hacerlo."
+    assert lines[2].startswith("Recomiendo: Hacer más.")
+    labels = [r["text"] for r in rows(w.fake)]
+    assert labels == ["Hacer más (recomendada)", "Hacer lo mínimo", "Ver detalles", "Pausar"]
+    assert "mod.py" not in sent["text"]  # el texto técnico solo sale con «Ver detalles»
+    assert all(len(r["callback_data"].encode()) <= 64 for r in rows(w.fake))
+    assert w.fake.calls("editMessageReplyMarkup")
+
+
+def test_decide_ver_detalles_sends_the_technical_text_and_keeps_waiting(w):
+    w.script.append(lambda: press(w, "Ver detalles"))
+    w.script.append(lambda: press(w, "Hacer lo mínimo"))
+    assert w.chan.decide("F1-2", make_question(), 30) == ("A", "user")
+    texts = w.fake.sent_texts()
+    assert any("mod.py y esquema JSON" in t and "F1-2" in t for t in texts[1:])
+
+
+def test_decide_pausar_returns_none(w):
+    w.script.append(lambda: press(w, "Pausar"))
+    assert w.chan.decide("F1-2", make_question(), 30) == (None, None)
+
+
+def test_decide_free_text_is_returned_as_text(w):
+    w.script.append(lambda: (w.fake.add_message("mejor lo dejamos así"), w.poller.poll_once()))
+    assert w.chan.decide("F1-2", make_question(), 30) == ("mejor lo dejamos así", "text")
+
+
+def test_decide_applies_the_recommended_after_the_configured_minutes_and_says_so_in_one_line(w):
+    now = [1000.0]
+    w.chan._clock = lambda: now[0]
+    w.script += [lambda: now.__setitem__(0, now[0] + 29 * 60), lambda: now.__setitem__(0, now[0] + 2 * 60)]
+    assert w.chan.decide("F1-2", make_question(), 30) == ("B", "default")
+    last = w.fake.sent_texts()[-1]
+    assert "\n" not in last and "30 min" in last and "recomendada" in last and "Hacer más" in last
+
+
+def test_decide_without_default_waits_however_long_it_takes(w):
+    now = [0.0]
+    w.chan._clock = lambda: now[0]
+    w.script += [lambda: now.__setitem__(0, 10 * 3600.0), lambda: now.__setitem__(0, 40 * 3600.0),
+                 lambda: press(w, "Hacer lo mínimo")]
+    assert w.chan.decide("F1-2", make_question(), None) == ("A", "user")
+
+
+def test_late_answer_to_a_question_nobody_waits_for_gets_an_explanation(w):
+    w.fake.add_callback("q41:B", message_id=5)
+    w.poller.poll_once()
+    w.chan.pump()
+    assert any("ya no está activa" in t for t in w.fake.sent_texts())
+    assert w.fake.calls("editMessageReplyMarkup")
+
+
+def test_stale_answer_while_another_question_waits_is_explained_too(w):
+    def stale_then_answer():
+        w.fake.add_callback("q77:A", message_id=3)
+        w.poller.poll_once()
+    w.script.append(stale_then_answer)
+    w.script.append(lambda: press(w, "Hacer lo mínimo"))
+    assert w.chan.decide("F1-2", make_question(), 30) == ("A", "user")
+    assert any("ya no está activa" in t for t in w.fake.sent_texts())
+
+
+# ---------- /revisar ----------
+
+def test_revisar_is_queued_then_reopens_the_step_with_the_comment(w):
+    w.fake.add_message("/revisar F1-2 no quiero esa decisión sobre el formato")
+    w.poller.poll_once()
+    assert "Se aplica" in w.fake.sent_texts()[-1]
+    w.chan.pump()
+    assert ("reopen", "F1-2", "no quiero esa decisión sobre el formato") in w.ctl.calls
+    assert "reabierto" in w.fake.sent_texts()[-1]
+
+
+def test_revisar_needs_a_step_and_a_comment(w):
+    for t in ("/revisar", "/revisar F1-2", "/revisar loquesea algo"):
+        w.fake.add_message(t)
+    w.poller.poll_once()
+    w.chan.pump()
+    assert sum("Uso: /revisar" in t for t in w.fake.sent_texts()) == 3
+    assert not [c for c in w.ctl.calls if c[0] == "reopen"]
+
+
+def test_revisar_wakes_up_idle(w):
+    w.script.append(lambda: (w.fake.add_message("/revisar F1-2 otra vez"), w.poller.poll_once()))
+    assert w.chan.idle("done") is True
+    assert "/revisar" in tg.HELP
+
+
+# ---------- resumen diario ----------
+
+def test_poller_sends_the_daily_summary_when_the_reader_says_it_is_due(w):
+    reader = Reader()
+    reader.summaries = ["RESUMEN DEL DÍA"]
+    poller = make_poller(w)
+    poller.reader = reader
+    poller.maybe_summary()
+    poller.maybe_summary()  # ya enviado: el lector no devuelve nada más
+    assert w.fake.sent_texts() == ["RESUMEN DEL DÍA"]
+
+
+def test_summary_failure_does_not_kill_the_poller(w):
+    class Broken(Reader):
+        def summary_if_due(self, now):
+            raise RuntimeError("base bloqueada")
+    poller = make_poller(w)
+    poller.reader = Broken()
+    poller.maybe_summary()
+    assert w.fake.sent_texts() == []

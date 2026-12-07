@@ -22,11 +22,19 @@ y, si existe, la lista de cambios pedidos por el revisor o el fallo resumido.
   falla, arregla el código, no el test (salvo que el propio test sea el error del paso).
 - Si un hook te bloquea algo, no busques otro camino para esquivarlo.
 
-## Si no puedes decidir
+## Cuándo preguntar (regla única)
 
-Si la ficha es ambigua o necesitas tocar algo prohibido, no adivines: escribe
-`runs/<paso>/questions.md` (una pregunta, opciones `A:`, `B:` y `C: lo decido yo, pausa`)
-y termina.
+Solo preguntas al usuario si la decisión:
+
+- no se puede deshacer (borrar datos o código que no esté en git, publicar algo, tocar `main`);
+- cambia QUÉ hace el proyecto respecto al timeline (quitar o añadir funcionalidad, cambiar el alcance);
+- cuesta dinero o tiempo largo (entrenos, más de 2 $ extra sobre el presupuesto del paso);
+- afecta a seguridad, claves o licencias.
+
+Todo lo demás lo decides tú, con la opción más simple y estándar, y lo añades como una línea
+más al final de `## Decisiones tomadas` de `runs/<paso>/plan.md`. Si hay que preguntar, escribe
+`runs/<paso>/questions.md` con el formato YAML de la skill `step-protocol` (título de 5 palabras,
+problema sin jerga, una opción recomendada) y termina. Sin recomendación no puedes preguntar.
 
 ## Al terminar
 

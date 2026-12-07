@@ -1,7 +1,7 @@
 """Textos de estado, presupuesto y registro (solo lectura): los usan /status, /budget y /log."""
 import csv
 import re
-from datetime import datetime
+from datetime import datetime, time, timedelta
 from pathlib import Path
 
 from mas.state import State
@@ -114,6 +114,38 @@ def log_text(runs, step_id, n=LOG_LINES):
     return "\n".join([f"{step_id} · últimas {len(lines)} líneas:"] + lines)
 
 
+def _summary_time(cfg):
+    raw = str((cfg.get("summary") or {}).get("at", "21:00"))
+    m = re.match(r"^(\d{1,2}):(\d{2})$", raw.strip())
+    if m and int(m.group(1)) < 24 and int(m.group(2)) < 60:
+        return time(int(m.group(1)), int(m.group(2)))
+    return time(21, 0)
+
+
+def summary_due(st, cfg, now):
+    """¿Toca enviar el resumen del día? Pasada la hora de `summary.at` y una sola vez al día."""
+    return now.time() >= _summary_time(cfg) and st.get_setting("summary_sent") != now.date().isoformat()
+
+
+def daily_summary_text(st, cfg, root, now):
+    """Pasos hechos hoy, gasto del día y las decisiones tomadas sin preguntar (una línea cada una)."""
+    start = datetime.combine(now.date(), time.min)
+    end = start + timedelta(days=1)
+    _, ledger = _paths(cfg, root)
+    done = st.done_between(start, end)
+    decisions = st.decisions_between(start, end)
+    lines = [f"Resumen del {now:%d/%m/%Y}"]
+    lines.append(f"Pasos hechos ({len(done)}): {', '.join(done)}." if done else "Ningún paso terminado hoy.")
+    lines.append(f"Gasto de hoy: ${spent_today(ledger, now):.2f}.")
+    if decisions:
+        lines.append(f"Decisiones tomadas sin preguntarte ({len(decisions)}):")
+        lines += [f"- {step} · {' '.join(text.split())[:200]}" for step, _, text, _ in decisions]
+        lines.append("Si alguna no te gusta: /revisar <paso> y tu comentario.")
+    else:
+        lines.append("Sin decisiones tomadas sin preguntarte.")
+    return "\n".join(lines)
+
+
 def credit_text(st, arg=""):
     """/credit: sin argumento dice cómo está; `on` reactiva la clave de API y `off` fuerza la suscripción."""
     arg = (arg or "").strip().lower()
@@ -144,6 +176,15 @@ class Reader:
     def budget(self):
         with State(self.db_path) as st:
             return budget_text(st, self.cfg, self.root)
+
+    def summary_if_due(self, now=None):
+        """Texto del resumen diario si toca (y lo da por enviado); None si no."""
+        now = now or datetime.now()
+        with State(self.db_path) as st:
+            if not summary_due(st, self.cfg, now):
+                return None
+            st.set_setting("summary_sent", now.date().isoformat())
+            return daily_summary_text(st, self.cfg, self.root, now)
 
     def credit(self, arg=""):
         with State(self.db_path) as st:

@@ -23,7 +23,9 @@ ROOT = Path(__file__).resolve().parent.parent
 FAKE = Path(__file__).parent / "fake_claude.py"
 
 PLAN_OK = ("## Tests a escribir\n- t: algo\n## Ficheros\n- f: crear\n"
-           "## Comprobación\n```bash\npython -c \"print('ok')\"\n```\n## Riesgos\n- r → s\n")
+           "## Comprobación\n```bash\npython -c \"print('ok')\"\n```\n## Riesgos\n- r → s\n"
+           "## Decisiones tomadas\n- Usa la opción más simple: una lista en vez de una clase.\n"
+           "- Deja los nombres como están.\n")
 PLAN_NO_CHECK = "## Tests a escribir\n- t: algo\n## Ficheros\n- f: crear\n## Riesgos\n- r → s\n"
 GOOD_TEST = "import pytest\n\n\n@pytest.mark.fast\ndef test_x():\n    assert 1 + 1 == 2\n"
 BAD_TEST = "import pytest\n\n\n@pytest.mark.fast\ndef test_roto():\n    assert 1 == 2\n"
@@ -65,6 +67,23 @@ IMPL_OK = {"actions": [write_action("mod_{step}.py", "X = 1\n"),
 REVIEW_OK = {"actions": [write_action("{runs}/review.json", json.dumps({"approved": True, "issues": []}))]}
 
 
+def question_yaml(**over):
+    import yaml
+    data = {"titulo": "Alcance del paso", "problema": "La ficha admite dos formas de hacerlo.",
+            "por_que_importa": "Cada forma cambia lo que se entrega.", "motivo_para_preguntar": "cambia_alcance",
+            "recomendada": "A",
+            "opciones": [{"clave": "A", "texto": "Hacer lo mínimo", "consecuencia": "Se entrega lo que pide la ficha."},
+                         {"clave": "B", "texto": "Hacer más", "consecuencia": "Se amplía el alcance del paso."}],
+            "detalles": "mod.py y esquema JSON: detalle técnico libre."}
+    data.update(over)
+    return yaml.safe_dump({k: v for k, v in data.items() if v is not None}, allow_unicode=True, sort_keys=False)
+
+
+def review_low(msg="detalle menor"):
+    body = json.dumps({"approved": False, "issues": [{"severity": "low", "file": "mod.py", "message": msg}]})
+    return {"actions": [write_action("{runs}/review.json", body)]}
+
+
 def review_no(msg="arregla esto"):
     body = json.dumps({"approved": False, "issues": [
         {"severity": "high", "file": "mod.py", "message": msg}]})
@@ -81,6 +100,11 @@ class ScriptChannel(Channel):
         self.answers, self.approve_with, self.manual_with = [], [True], [True]
         self.on_manual = None
         self.pumps, self.on_pump = 0, None
+        self.decisions, self.decide_with = [], []  # decide: (paso, Question, minutos por defecto)
+
+    def decide(self, step_id, q, default_after_min=None):
+        self.decisions.append((step_id, q, default_after_min))
+        return self.decide_with.pop(0) if self.decide_with else (q.recommended, "user")
 
     def pump(self):
         self.pumps += 1
@@ -297,25 +321,89 @@ def test_planner_writing_nothing_is_a_failed_attempt(world):
 
 
 def test_planner_question_goes_to_the_user_and_answer_comes_back(world):
-    q = "¿Qué hago con X?\nA: uno\nB: dos\nC: lo decido yo, pausa\n"
-    world.scenario(planner=[{"actions": [write_action("{runs}/questions.md", q)]}, PLANNER_OK])
-    world.channel.answers = ["B"]
+    world.scenario(planner=[{"actions": [write_action("{runs}/questions.md", question_yaml())]}, PLANNER_OK])
+    world.channel.decide_with = [("B", "user")]
     assert world.loop(THREE[:1]).run() == "done"
-    step, question, options = world.channel.asked[0]
-    assert step == "F1-1" and question == "¿Qué hago con X?"
-    assert options == [("A", "uno"), ("B", "dos"), ("C", "lo decido yo, pausa")]
+    step, q, default = world.channel.decisions[0]
+    assert step == "F1-1" and q.title == "Alcance del paso" and q.recommended == "A"
+    assert default == 30  # por defecto: la recomendada tras 30 min sin respuesta
     second = world.calls()[1]["stdin"]
-    assert "¿Qué hago con X?" in second and "dos" in second
+    assert "Alcance del paso" in second and "B: Hacer más" in second
     assert not (world.root / "runs" / "F1-1" / "questions.md").exists()
     assert world.state.get("F1-1").attempts == 0  # preguntar no es fallar
 
 
-def test_answer_c_pauses_without_implementing(world):
-    q = "¿Qué?\nA: uno\nC: lo decido yo, pausa\n"
-    world.scenario(planner=[{"actions": [write_action("{runs}/questions.md", q)]}])
-    world.channel.answers = ["C"]
+def test_pausing_from_the_question_blocks_without_implementing(world):
+    world.scenario(planner=[{"actions": [write_action("{runs}/questions.md", question_yaml())]}])
+    world.channel.decide_with = [(None, None)]
     assert world.loop(THREE[:1]).run() == "blocked"
     assert world.roles() == ["planner"] and world.state.get("F1-1").status == "blocked"
+
+
+def test_default_wait_comes_from_config_and_critical_or_training_never_default(world):
+    world.cfg["questions"] = {"default_after_min": 7}
+    world.scenario(planner=[{"actions": [write_action("{runs}/questions.md", question_yaml())]}, PLANNER_OK])
+    assert world.loop(THREE[:1]).run() == "done"
+    assert world.channel.decisions[0][2] == 7
+
+
+@pytest.mark.parametrize("cls", ["critical", "training"])
+def test_critical_and_training_questions_have_no_default_answer(world, cls):
+    world.classes = {"F1-1": cls}
+    world.scenario(planner=[{"actions": [write_action("{runs}/questions.md", question_yaml())]}, PLANNER_OK])
+    assert world.loop(THREE[:1]).run() == "done"
+    assert world.channel.decisions[0][2] is None
+
+
+def test_default_answer_is_recorded_as_a_decision_and_logged(world):
+    world.scenario(planner=[{"actions": [write_action("{runs}/questions.md", question_yaml())]}, PLANNER_OK])
+    world.channel.decide_with = [("A", "default")]
+    assert world.loop(THREE[:1]).run() == "done"
+    day = (datetime(2000, 1, 1), datetime(2100, 1, 1))
+    texts = [t for _, _, t, _ in world.state.decisions_between(*day)]
+    assert any("sin respuesta" in t.lower() and "Hacer lo mínimo" in t for t in texts)
+    log = (world.root / "runs" / "F1-1" / "log.md").read_text(encoding="utf-8")
+    assert "sin respuesta" in log.lower()
+    assert "A: Hacer lo mínimo" in world.calls()[1]["stdin"]
+
+
+def test_invalid_question_goes_back_to_the_agent_with_the_errors(world):
+    old_format = "¿Qué hago con X?\nA: uno\nB: dos\nC: lo decido yo, pausa\n"
+    world.scenario(planner=[{"actions": [write_action("{runs}/questions.md", old_format)]}, PLANNER_OK])
+    assert world.loop(THREE[:1]).run() == "done"
+    assert world.channel.decisions == []  # nunca llegó al usuario
+    second = world.calls()[1]["stdin"]
+    assert "no es válida" in second and "titulo" in second  # el error vuelve al agente
+    assert world.roles().count("planner") == 2 and world.state.get("F1-1").attempts == 0
+
+
+def test_question_with_jargon_in_the_problem_goes_back_too(world):
+    bad = question_yaml(problema="Falla el esquema JSON de events.yaml.")
+    world.scenario(planner=[{"actions": [write_action("{runs}/questions.md", bad)]},
+                            {"actions": [write_action("{runs}/questions.md", question_yaml())]}, PLANNER_OK])
+    world.channel.decide_with = [("A", "user")]
+    assert world.loop(THREE[:1]).run() == "done"
+    assert len(world.channel.decisions) == 1 and world.roles().count("planner") == 3
+
+
+def test_question_still_invalid_after_two_returns_applies_the_recommended_one(world):
+    bad = question_yaml(problema="Falla events.yaml otra vez.")
+    world.scenario(planner=[{"actions": [write_action("{runs}/questions.md", bad)]}] * 3 + [PLANNER_OK])
+    assert world.loop(THREE[:1]).run() == "done"
+    assert world.roles().count("planner") == 4 and world.channel.decisions == []
+    assert "A: Hacer lo mínimo" in world.calls()[3]["stdin"]
+    assert any("recomendada" in n for n in world.channel.notes)
+    day = (datetime(2000, 1, 1), datetime(2100, 1, 1))
+    assert any("recomendada" in t for _, _, t, _ in world.state.decisions_between(*day))
+
+
+def test_question_still_invalid_without_a_recommendation_pauses_and_notifies(world):
+    bad = question_yaml(problema="Falla events.yaml otra vez.", recomendada=None)
+    world.scenario(planner=[{"actions": [write_action("{runs}/questions.md", bad)]}])
+    assert world.loop(THREE[:1]).run() == "blocked"
+    assert world.roles().count("planner") == 3 and world.channel.decisions == []
+    assert world.state.get("F1-1").status == "blocked"
+    assert any("F1-1" in n and "pregunta" in n.lower() for n in world.channel.notes)
 
 
 def test_planner_touching_the_repo_is_an_integrity_error(world):
@@ -447,12 +535,11 @@ def test_runner_error_counts_as_a_failed_attempt(world):
 
 
 def test_implementer_question_is_asked_too(world):
-    q = "¿Y ahora?\nA: si\nC: lo decido yo, pausa\n"
-    world.scenario(implementer=[{"actions": [write_action("{runs}/questions.md", q)]}, IMPL_OK])
-    world.channel.answers = ["A"]
+    world.scenario(implementer=[{"actions": [write_action("{runs}/questions.md", question_yaml())]}, IMPL_OK])
+    world.channel.decide_with = [("A", "user")]
     assert world.loop(THREE[:1]).run() == "done"
-    assert world.channel.asked[0][1] == "¿Y ahora?"
-    assert "si" in [c["stdin"] for c in world.calls() if c["env"]["MAS_ROLE"] == "implementer"][1]
+    assert world.channel.decisions[0][1].title == "Alcance del paso"
+    assert "A: Hacer lo mínimo" in [c["stdin"] for c in world.calls() if c["env"]["MAS_ROLE"] == "implementer"][1]
 
 
 # ---------- revisor ----------
@@ -473,31 +560,136 @@ def test_reviewer_does_not_see_the_plan_but_sees_the_diff_and_gates(world):
     assert "Tests a escribir" not in stdin and "phase/F1" in stdin and "mod_F1-1.py" in stdin
 
 
-def test_third_rejection_asks_the_user_accept(world):
-    world.scenario(reviewer=[review_no()])
-    world.channel.answers = ["B"]
+def test_third_rejection_with_medium_or_high_issues_gets_an_automatic_extra_round(world):
+    world.scenario(reviewer=[review_no(), review_no(), review_no(), REVIEW_OK])
     assert world.loop(THREE[:1]).run() == "done"
-    assert len(world.channel.asked) == 1 and world.roles().count("reviewer") == 3
+    assert world.channel.decisions == [] and world.roles().count("reviewer") == 4
 
 
-def test_third_rejection_user_pauses(world):
+def test_extra_rounds_are_capped_at_two_then_the_user_is_asked(world):
     world.scenario(reviewer=[review_no()])
-    world.channel.answers = ["C"]
+    world.channel.decide_with = [("B", "user")]
+    assert world.loop(THREE[:1]).run() == "done"
+    # 2 rondas normales + 2 extra automáticas = 4 correcciones; el 5.º rechazo pregunta
+    assert world.roles().count("reviewer") == 5 and len(world.channel.decisions) == 1
+    _, q, _ = world.channel.decisions[0]
+    assert q.reason == "coste" and q.recommended == "A" and [o.key for o in q.options] == ["A", "B"]
+    assert "arregla esto" in q.details
+
+
+def test_extra_fixes_is_configurable(world):
+    world.cfg["loop"]["extra_fixes"] = 0
+    world.scenario(reviewer=[review_no()])
+    world.channel.decide_with = [("B", "user")]
+    assert world.loop(THREE[:1]).run() == "done"
+    assert world.roles().count("reviewer") == 3 and len(world.channel.decisions) == 1
+
+
+def test_exhausted_rounds_user_pauses(world):
+    world.scenario(reviewer=[review_no()])
+    world.channel.decide_with = [(None, None)]
     assert world.loop(THREE[:1]).run() == "blocked"
     assert world.state.get("F1-1").status == "blocked"
 
 
-def test_third_rejection_user_asks_for_another_round(world):
-    world.scenario(reviewer=[review_no(), review_no(), review_no(), REVIEW_OK])
-    world.channel.answers = ["A"]
+def test_exhausted_rounds_user_asks_for_another_round(world):
+    world.scenario(reviewer=[review_no()] * 5 + [REVIEW_OK])
+    world.channel.decide_with = [("A", "user")]
     assert world.loop(THREE[:1]).run() == "done"
-    assert world.roles().count("reviewer") == 4
+    assert world.roles().count("reviewer") == 6
 
 
-def test_low_issues_do_not_block(world):
+def test_only_low_issues_after_the_max_rounds_approve_automatically_and_are_logged(world):
+    world.scenario(reviewer=[review_no(), review_no(), review_low("renombrar una variable")])
+    assert world.loop(THREE[:1]).run() == "done"
+    assert world.channel.decisions == [] and world.roles().count("reviewer") == 3
+    log = (world.root / "runs" / "F1-1" / "log.md").read_text(encoding="utf-8")
+    assert "menores" in log and "renombrar una variable" in log
+    day = (datetime(2000, 1, 1), datetime(2100, 1, 1))
+    assert any("menores" in t for _, _, t, _ in world.state.decisions_between(*day))
+
+
+def test_low_only_rejection_within_the_max_rounds_still_asks_for_a_fix(world):
+    world.scenario(reviewer=[review_low(), REVIEW_OK])
+    assert world.loop(THREE[:1]).run() == "done"
+    assert world.roles().count("implementer") == 2
+
+
+def test_low_issues_do_not_block_and_are_logged(world):
     body = json.dumps({"approved": True, "issues": [{"severity": "low", "file": "", "message": "estilo"}]})
     world.scenario(reviewer=[{"actions": [write_action("{runs}/review.json", body)]}])
     assert world.loop(THREE[:1]).run() == "done" and world.roles().count("implementer") == 1
+    assert "estilo" in (world.root / "runs" / "F1-1" / "log.md").read_text(encoding="utf-8")
+
+
+# ---------- decisiones tomadas ----------
+
+def decisions(world, step=None):
+    day = (datetime(2000, 1, 1), datetime(2100, 1, 1))
+    return [(s, src, t) for s, src, t, _ in world.state.decisions_between(*day) if step in (None, s)]
+
+
+def test_plan_without_the_decisions_section_is_a_failed_plan(world):
+    no_dec = PLAN_OK.split("## Decisiones tomadas")[0]
+    world.scenario(planner=[{"actions": [write_action("{runs}/plan.md", no_dec)]}, PLANNER_OK])
+    assert world.loop(THREE[:1]).run() == "done"
+    assert world.state.get("F1-1").attempts == 1
+    feedback = world.calls()[1]["stdin"]
+    assert "Decisiones tomadas" in feedback
+
+
+def test_planner_decisions_are_stored_one_per_line(world):
+    assert world.loop(THREE[:1]).run() == "done"
+    assert [t for _, src, t in decisions(world, "F1-1") if src == "planner"] == [
+        "Usa la opción más simple: una lista en vez de una clase.", "Deja los nombres como están."]
+
+
+def test_ninguna_is_not_a_decision(world):
+    plan = PLAN_OK.split("## Decisiones tomadas")[0] + "## Decisiones tomadas\n- Ninguna.\n"
+    world.scenario(planner=[{"actions": [write_action("{runs}/plan.md", plan)]}])
+    assert world.loop(THREE[:1]).run() == "done"
+    assert decisions(world, "F1-1") == []
+
+
+def test_decisions_added_by_the_implementer_in_plan_md_are_picked_up_at_commit(world):
+    plan = PLAN_OK + "- Guarda los datos en un diccionario.\n"
+    impl = {"actions": [write_action("mod_{step}.py", "X = 1\n"), write_action("tests/test_{step}.py", GOOD_TEST),
+                        write_action("{runs}/plan.md", plan)]}
+    world.scenario(implementer=[impl])
+    assert world.loop(THREE[:1]).run() == "done"
+    assert "Guarda los datos en un diccionario." in [t for _, _, t in decisions(world, "F1-1")]
+
+
+def test_reviewer_card_includes_the_decisions_to_check(world):
+    assert world.loop(THREE[:1]).run() == "done"
+    stdin = [c["stdin"] for c in world.calls() if c["env"]["MAS_ROLE"] == "reviewer"][0]
+    assert "Decisiones tomadas" in stdin and "una lista en vez de una clase" in stdin
+
+
+# ---------- /revisar: reabrir un paso con un comentario ----------
+
+def test_reopen_sends_the_step_back_to_planning_with_the_comment(world):
+    loop = world.loop(THREE[:1])
+    assert loop.run_step("F1-1") == "done"  # la fase sigue abierta (no hay PR ni fusión)
+    msg = loop.reopen("F1-1", "No quiero la lista, usa un diccionario")
+    assert "reabierto" in msg.lower()
+    s = world.state.get("F1-1")
+    assert (s.status, s.stage, s.attempts, s.fixes) == ("pending", "plan", 0, 0)
+    assert not (world.root / "runs" / "F1-1" / "plan.md").exists()
+    assert loop.run_step("F1-1") == "done"
+    assert world.roles().count("planner") == 2
+    assert "usa un diccionario" in world.calls()[3]["stdin"]
+    assert "usa un diccionario" in (world.root / "runs" / "F1-1" / "log.md").read_text(encoding="utf-8")
+
+
+def test_reopen_refuses_unknown_steps_and_merged_phases(world):
+    loop = world.loop(THREE[:1])
+    assert loop.run() == "done"
+    assert "no existe" in loop.reopen("F9-9", "x")
+    assert world.state.phase("F1")[0] == "merged"
+    assert "fusionada" in loop.reopen("F1-1", "x").lower()
+    assert world.state.get("F1-1").status == "done"
+    assert "comentario" in loop.reopen("F1-1", "").lower()
 
 
 @pytest.mark.parametrize("bad", ["no es json", json.dumps({"issues": []}), json.dumps([1])])
@@ -791,9 +983,8 @@ def test_review_is_logged(world):
 
 
 def test_free_text_answer_is_passed_verbatim_to_the_next_attempt(world):
-    q = "¿Qué hago con X?" + chr(10) + "A: uno" + chr(10) + "C: lo decido yo, pausa" + chr(10)
-    world.scenario(planner=[{"actions": [write_action("{runs}/questions.md", q)]}, PLANNER_OK])
-    world.channel.answers = ["Prefiere la de menos colores"]
+    world.scenario(planner=[{"actions": [write_action("{runs}/questions.md", question_yaml())]}, PLANNER_OK])
+    world.channel.decide_with = [("Prefiere la de menos colores", "text")]
     assert world.loop(THREE[:1]).run() == "done"
     second = world.calls()[1]["stdin"]
     assert "Prefiere la de menos colores" in second and "texto libre" in second
@@ -828,8 +1019,7 @@ def tgworld(world):
 
 def test_question_and_pr_notice_go_through_telegram(tgworld):
     w = tgworld
-    q = "¿Qué hago con X?" + chr(10) + "A: uno" + chr(10) + "B: dos" + chr(10) + "C: lo decido yo, pausa" + chr(10)
-    w.scenario(planner=[{"actions": [write_action("{runs}/questions.md", q)]}, PLANNER_OK])
+    w.scenario(planner=[{"actions": [write_action("{runs}/questions.md", question_yaml())]}, PLANNER_OK])
 
     def press_b():
         sent = w.fake.calls("sendMessage")[-1]
@@ -838,9 +1028,9 @@ def test_question_and_pr_notice_go_through_telegram(tgworld):
     w.script.append(press_b)
     assert w.loop(THREE[:1]).run() == "done"
     texts = w.fake.sent_texts()
-    assert any("¿Qué hago con X?" in t and "F1-1" in t for t in texts)
+    assert any("Alcance del paso" in t and "F1-1" in t and "Recomiendo" in t for t in texts)
     assert any("Fase F1 terminada" in t and "PR" in t for t in texts)
-    assert "dos" in w.calls()[1]["stdin"]  # la respuesta del botón llega al planificador
+    assert "B: Hacer más" in w.calls()[1]["stdin"]  # la respuesta del botón llega al planificador
 
 
 def test_pause_command_from_the_phone_stops_the_run_between_stages(tgworld):

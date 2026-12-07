@@ -19,8 +19,9 @@ por Telegram. Diseño completo: `docs/plan-mas.md` (sección "Estructura").
 - `mas/loop.py` — bucle del paso y de la fase (etapas guardadas en `state.db`, se reanuda tras un corte)
 - `mas/gates.py`, `mas/gitops.py` — puertas (mas-check, Hecho cuando, diff, integridad) y git/PR/CI
 - `mas/channel.py` — interfaz `Channel` con el usuario (`console` o `telegram` en `config.yaml`); `bin/` — `mas-test`, `mas-check`
-- `mas/telegram.py` — `TelegramChannel`: Bot API con urllib, hilo de sondeo, órdenes en SQLite; `mas/report.py` — textos de /status, /budget, /log
-- `mas/state.py` — estado por paso en SQLite: estado, intentos, coste
+- `mas/telegram.py` — `TelegramChannel`: Bot API con urllib, hilo de sondeo, órdenes en SQLite; `mas/report.py` — textos de /status, /budget, /log, /credit y el resumen diario
+- `mas/state.py` — estado por paso en SQLite: estado, intentos, coste, decisiones tomadas y ajustes (crédito de la API)
+- `mas/questions.py` — formato YAML de `questions.md` (validación, mensaje y botones de Telegram); regla única de cuándo preguntar en `plugin/` (planner, implementer, step-protocol)
 - `config.yaml` — rutas, modelos, presupuestos
 - `plan/` — timeline y `policy.yaml` (versionados, `policy.yaml` se edita a mano)
 - `plan/steps/` y `plan/ref/` son derivados: se regeneran con `python -m mas sync`

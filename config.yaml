@@ -37,9 +37,14 @@ tools:                      # --allowedTools por rol
   reviewer: [Read, Glob, Grep, Write, "Bash(git diff:*)", "Bash(git log:*)", "Bash(git show:*)"]
   summarizer: [Read]
 loop:
-  max_fixes: 2              # rondas de cambios del revisor; a la siguiente rechazada te pregunta
+  max_fixes: 2              # rondas de cambios del revisor
+  extra_fixes: 2            # rondas extra automáticas si aún quedan fallos medium o high; después te pregunta
   max_ci_failures: 3
   merge_poll_s: 60          # cada cuánto mira si fusionaste el PR de la fase
+questions:
+  default_after_min: 30     # sin respuesta en estos minutos se aplica la recomendada (nunca en critical ni training)
+summary:
+  at: "21:00"               # hora del resumen diario por Telegram
 git:
   remote: origin
   main: main                # nunca se toca: ni commit, ni push, ni merge

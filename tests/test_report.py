@@ -122,3 +122,62 @@ def test_credit_text_shows_and_changes_the_flag(st):
     assert "agotados" in report.credit_text(st, "")
     assert "reactivados" in report.credit_text(st, "on") and st.credit_exhausted() is False
     assert "Uso: /credit" in report.credit_text(st, "quizá")
+
+
+# ---------- resumen diario ----------
+
+def at(h, m=0, day=4):
+    return datetime(2026, 12, day, h, m)
+
+
+def test_summary_is_due_after_the_configured_time_once_per_day(st):
+    cfg = {**CFG, "summary": {"at": "21:00"}}
+    assert report.summary_due(st, cfg, at(20, 59)) is False
+    assert report.summary_due(st, cfg, at(21, 0)) is True
+    st.set_setting("summary_sent", "2026-12-04")
+    assert report.summary_due(st, cfg, at(23, 0)) is False
+    assert report.summary_due(st, cfg, at(21, 5, day=5)) is True
+
+
+def test_summary_time_defaults_to_21_and_ignores_a_bad_value(st):
+    assert report.summary_due(st, CFG, at(20, 0)) is False and report.summary_due(st, CFG, at(21, 0)) is True
+    bad = {**CFG, "summary": {"at": "a las nueve"}}
+    assert report.summary_due(st, bad, at(21, 0)) is True
+
+
+def test_daily_summary_lists_done_steps_spend_and_each_decision_in_one_line(st, tmp_path):
+    st.now = lambda: at(10)
+    st.set_status("F1-1", "done")
+    st.now = lambda: at(11)
+    st.set_status("F1-2", "done")
+    st.now = lambda: at(9, day=3)
+    st.set_status("F1-3", "done")  # de ayer: no cuenta
+    st.now = lambda: at(10)
+    st.add_decision("F1-1", "planner", "Usa una lista en vez de una clase.")
+    st.add_decision("F1-2", "loop", "Aprobado con 2 observaciones menores sin corregir.")
+    write_ledger(tmp_path, [{"timestamp": "2026-12-04T09:00:00", "step": "F1-1", "role": "x", "cost_usd": "1.25"},
+                            {"timestamp": "2026-12-03T09:00:00", "step": "F1-3", "role": "x", "cost_usd": "9"}])
+    text = report.daily_summary_text(st, CFG, tmp_path, at(21))
+    assert "F1-1, F1-2" in text and "F1-3" not in text.split("Gasto")[0]
+    assert "$1.25" in text
+    dec = [l for l in text.splitlines() if l.startswith("- F1-")]
+    assert dec == ["- F1-1 · Usa una lista en vez de una clase.",
+                   "- F1-2 · Aprobado con 2 observaciones menores sin corregir."]
+    assert "/revisar" in text
+
+
+def test_daily_summary_of_a_quiet_day(st, tmp_path):
+    text = report.daily_summary_text(st, CFG, tmp_path, at(21))
+    assert "Ningún paso" in text and "$0.00" in text and "Sin decisiones" in text
+
+
+def test_reader_sends_the_summary_once_and_remembers_it(tmp_path):
+    cfg = {**CFG, "summary": {"at": "21:00"}}
+    with State(tmp_path / "s.db") as s:
+        s.add("F1-1")
+    reader = report.Reader(tmp_path / "s.db", cfg, tmp_path)
+    assert reader.summary_if_due(at(20, 0)) is None
+    first = reader.summary_if_due(at(21, 1))
+    assert first and "Resumen" in first
+    assert reader.summary_if_due(at(22, 0)) is None
+    assert reader.summary_if_due(at(21, 1, day=5))

@@ -50,20 +50,28 @@ def test_skill_has_frontmatter_and_is_short(skill):
     assert text.startswith("---\n")
     fm = yaml.safe_load(text.split("---")[1])
     assert fm["name"] == skill and len(fm["description"]) > 20
-    assert len(text.splitlines()) <= 50
+    assert len(text.splitlines()) <= 80  # step-protocol lleva la regla de preguntas y su formato
 
 
 @pytest.mark.parametrize("role", ROLES)
 def test_role_prompt_under_60_lines(role):
     text = (PLUGIN / "roles" / f"{role}.md").read_text(encoding="utf-8")
-    assert 10 < len(text.splitlines()) < 60
+    assert 10 < len(text.splitlines()) < 100  # planner e implementer llevan la regla de preguntas y el ejemplo
+
+
+QUESTION_FIELDS = ("titulo", "problema", "por_que_importa", "motivo_para_preguntar", "recomendada", "opciones",
+                   "detalles")
+
+
+def read(*parts):
+    return (ROOT.joinpath(*parts)).read_text(encoding="utf-8")
 
 
 def test_role_output_formats():
     r = lambda n: (PLUGIN / "roles" / f"{n}.md").read_text(encoding="utf-8")  # noqa: E731
     p = r("planner")
     assert "runs/<paso>/plan.md" in p and "runs/<paso>/questions.md" in p
-    assert all(x in p for x in ("A:", "B:", "C:"))
+    assert all(f in p for f in QUESTION_FIELDS)
     v = r("reviewer")
     assert "runs/<paso>/review.json" in v
     for k in ('"approved"', '"issues"', '"severity"', '"file"', '"message"'):
@@ -94,3 +102,42 @@ def test_planner_requires_comprobacion_section_with_code_block():
     assert "## Comprobación" in text
     assert "bloque de código" in text and "Hecho cuando" in text
     assert "mas/gates.py" in text or "las puertas" in text
+
+
+# ---------- regla única de cuándo preguntar, formato de pregunta y decisiones tomadas ----------
+
+ASKING_DOCS = [("plugin", "roles", "planner.md"), ("plugin", "roles", "implementer.md"),
+               ("plugin", "skills", "step-protocol", "SKILL.md")]
+
+
+@pytest.mark.parametrize("doc", ASKING_DOCS, ids=lambda d: d[-1] if d[-1] != "SKILL.md" else d[-2])
+def test_asking_rule_is_in_planner_implementer_and_step_protocol(doc):
+    text = read(*doc).lower()
+    for must in ("no se puede deshacer", "cambia qué hace", "dinero", "2 $", "seguridad", "licencias",
+                 "decisiones tomadas", "más simple y estándar", "recomendada"):
+        assert must in text, f"{doc[-1]}: falta «{must}»"
+    assert "c: lo decido yo, pausa" not in text  # el formato antiguo ya no existe
+
+
+@pytest.mark.parametrize("doc", [("plugin", "roles", "planner.md"), ("plugin", "skills", "step-protocol", "SKILL.md")],
+                         ids=["planner", "step-protocol"])
+def test_question_format_is_documented_with_a_valid_example(doc):
+    import re
+    from mas import questions
+    text = read(*doc)
+    assert all(f in text for f in QUESTION_FIELDS)
+    blocks = re.findall(r"```yaml\n(.*?)```", text, re.S)
+    assert blocks, "falta el ejemplo en un bloque ```yaml"
+    q = questions.parse(blocks[0])  # el ejemplo cumple el formato y pasa la validación del bucle
+    assert q.recommended in [o.key for o in q.options]
+
+
+def test_planner_plan_template_has_the_decisions_section():
+    text = read("plugin", "roles", "planner.md")
+    assert "## Decisiones tomadas" in text and "Ninguna" in text
+
+
+def test_reviewer_checks_the_decisions():
+    for doc in (("plugin", "roles", "reviewer.md"), ("plugin", "skills", "review-checklist", "SKILL.md")):
+        text = read(*doc).lower()
+        assert "decisiones tomadas" in text and "razonables" in text, doc

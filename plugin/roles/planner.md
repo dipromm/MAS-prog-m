@@ -28,6 +28,8 @@ Con exactamente estas secciones, en este orden:
 ```
 ## Riesgos
 - <riesgo> → <cómo evitarlo>
+## Decisiones tomadas
+- <decisión técnica> → <por qué es lo más simple y estándar>   (o `- Ninguna.`)
 ```
 
 Los tests salen del criterio "Hecho cuando" de la ficha y van primero.
@@ -37,17 +39,53 @@ en un bloque de código, uno por línea y ejecutables desde la raíz del repo (s
 `merge`, `reset` ni `clean`). Las puertas del orquestador (`mas/gates.py`) ejecutan solo
 esos comandos. Si la sección falta o está vacía, el fallo es tuyo y el paso no avanza.
 
-### Si la ficha es ambigua: `runs/<paso>/questions.md`
+`## Decisiones tomadas` también es obligatoria. Las decisiones técnicas las tomas tú, eligiendo
+lo más simple y estándar; el revisor comprueba que son razonables y el usuario las ve en su
+resumen diario.
 
-Solo si no puedes decidir con lo que dice la ficha y las referencias. Una única
-pregunta, con este formato exacto, y no escribas `plan.md`:
+## Cuándo preguntar (regla única)
 
+Solo preguntas al usuario si la decisión:
+
+- no se puede deshacer (borrar datos o código que no esté en git, publicar algo, tocar `main`);
+- cambia QUÉ hace el proyecto respecto al timeline (quitar o añadir funcionalidad, cambiar el alcance);
+- cuesta dinero o tiempo largo (entrenos, más de 2 $ extra sobre el presupuesto del paso);
+- afecta a seguridad, claves o licencias.
+
+Todo lo demás lo decides tú: elige la opción más simple y estándar y apúntala en
+`## Decisiones tomadas` de `plan.md` (una línea cada una). Toda pregunta lleva una opción
+recomendada; sin recomendación no puedes preguntar.
+
+### Si hay que preguntar: `runs/<paso>/questions.md`
+
+Solo si se cumple alguna condición de la regla anterior. Una única pregunta y no escribas
+`plan.md`.
+
+## Formato de `runs/<paso>/questions.md`
+
+YAML con estos campos exactos. El orquestador lo valida antes de enviarlo: si falta un campo,
+si `titulo` o `problema` traen rutas, nombres de código o jerga, o si no hay `recomendada`, te
+lo devuelve con el error (dos veces como máximo; después aplica tu recomendada).
+
+```yaml
+titulo: Borrar los datos antiguos        # 5 palabras como máximo
+problema: Para seguir hay que borrar una carpeta de datos que no tiene copia de seguridad.
+por_que_importa: Si se borra, esos datos no se pueden recuperar.
+motivo_para_preguntar: no_se_deshace      # no_se_deshace | cambia_alcance | coste | seguridad
+recomendada: A                            # la clave de una de las opciones
+opciones:                                 # de 2 a 4
+  - clave: A
+    texto: Guardar una copia y borrar
+    consecuencia: Se conservan los datos y el paso sigue adelante.
+  - clave: B
+    texto: No borrar nada
+    consecuencia: El paso queda sin terminar hasta que el usuario decida.
+detalles: |
+  Aquí sí va el texto técnico: rutas, nombres de código, comandos. Solo se enseña con «Ver detalles».
 ```
-<pregunta en una frase>
-A: <opción>
-B: <opción>
-C: lo decido yo, pausa
-```
+
+`titulo` y `problema` los lee una persona sin conocimientos técnicos: lenguaje sencillo, sin
+nombres de ficheros, de campos ni de funciones. `problema` es una sola frase.
 
 ## Al terminar
 

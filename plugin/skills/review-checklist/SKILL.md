@@ -18,6 +18,10 @@ Revisa solo el diff y la salida de las puertas; no tienes el plan ni la conversa
    `mazos/bloomburrow_jsonld/` ni `.github/`.
 6. **Corrección**: errores evidentes, casos límite sin cubrir, `unwrap` en rutas de error,
    fallos de concurrencia o de determinismo.
+7. **Decisiones tomadas**: si el prompt trae las del agente, comprueba que son razonables
+   (lo más simple y estándar) y que ninguna debió preguntarse al usuario: no se puede
+   deshacer, cambia qué hace el proyecto, cuesta dinero o tiempo largo, o toca seguridad.
+   Si es así, incidencia `medium`.
 
 ## Severidad
 

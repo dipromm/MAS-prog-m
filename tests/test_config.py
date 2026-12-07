@@ -11,7 +11,9 @@ EXPECTED = {
     "telegram": ["poll_interval_s", "long_poll_s", "lock_lease_s", "api_base"],
     "runner": ["claude", "timeout_s", "limit_margin_s", "limit_fallback_s", "max_limit_waits"],
     "tools": ["planner", "implementer", "reviewer", "summarizer"],
-    "loop": ["max_fixes", "max_ci_failures", "merge_poll_s"],
+    "loop": ["max_fixes", "extra_fixes", "max_ci_failures", "merge_poll_s"],
+    "questions": ["default_after_min"],
+    "summary": ["at"],
     "git": ["remote", "main"],
     "ci": ["enabled", "poll_s", "appear_timeout_s"],
     "gates": ["timeout_s"],
@@ -43,6 +45,8 @@ def test_values_have_the_right_type(cfg):
     assert cfg["telegram"]["api_base"].startswith("https://")
     for k in ("poll_interval_s", "long_poll_s", "lock_lease_s"):
         assert isinstance(cfg["telegram"][k], int) and cfg["telegram"][k] > 0
+    assert cfg["questions"]["default_after_min"] == 30 and cfg["summary"]["at"] == "21:00"
+    assert cfg["loop"]["extra_fixes"] == 2
     assert isinstance(cfg["credit"]["exhausted_patterns"], list) and cfg["credit"]["exhausted_patterns"]
     assert isinstance(cfg["ci"]["enabled"], bool)
     assert all(isinstance(v, list) and v for v in cfg["tools"].values())

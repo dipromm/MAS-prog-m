@@ -19,7 +19,7 @@ import re
 from datetime import datetime
 from pathlib import Path
 
-from mas import gates, policy, timeline
+from mas import gates, policy, questions, timeline
 from mas.gitops import GitOpsError, phase_branch, step_branch
 from mas.runner import BudgetExceeded, RunnerError, RunnerTimeout
 
@@ -30,6 +30,10 @@ STATUS_OF = {"prepare": "planning", "plan": "planning", "approve": "planning", "
              "gates": "running", "commit": "running", "review": "review", "ci": "running",
              "finish": "running"}
 SUMMARY_LINES = 200  # últimas líneas de un fallo que se pasan al resumidor
+QUESTION_RETRIES = 2  # veces que una pregunta mal formada vuelve al agente antes de aplicar la recomendada
+_DECISIONS_RE = re.compile(r"^##\s+Decisiones tomadas\s*$", re.M | re.I)
+_HEADING_RE = re.compile(r"^##\s", re.M)
+_NONE_RE = re.compile(r"^(ninguna|ninguno|n/a|-)\.?$", re.I)
 _OPTION_RE = re.compile(r"^([A-Za-z]):\s*(.*)$")
 _SEVERE = ("high", "medium")
 
@@ -73,6 +77,27 @@ def _read(path):
     return path.read_text(encoding="utf-8") if path.is_file() else ""
 
 
+def decisions_section(plan):
+    """Texto de `## Decisiones tomadas` de un plan.md, o None si no tiene la sección."""
+    m = _DECISIONS_RE.search(plan)
+    if not m:
+        return None
+    rest = plan[m.end():]
+    nxt = _HEADING_RE.search(rest)
+    return (rest[:nxt.start()] if nxt else rest).strip()
+
+
+def decisions_of(plan):
+    """Una línea por decisión (las viñetas de la sección); `- Ninguna.` no cuenta."""
+    body = decisions_section(plan) or ""
+    out = []
+    for line in body.splitlines():
+        m = re.match(r"^\s*(?:[-*]|\d+[.)])\s+(.*\S)\s*$", line)
+        if m and not _NONE_RE.match(m.group(1).strip()):
+            out.append(" ".join(m.group(1).split()))
+    return out
+
+
 class Loop:
     def __init__(self, cfg, root, steps, classes, state, runner, ops, channel):
         self.cfg, self.root, self.steps, self.classes = cfg, Path(root), steps, classes
@@ -80,6 +105,8 @@ class Loop:
         self.by_id = {s.id: s for s in steps}
         lc = cfg.get("loop", {})
         self.max_fixes = lc.get("max_fixes", 2)
+        self.extra_fixes = lc.get("extra_fixes", 2)
+        self.default_after_min = cfg.get("questions", {}).get("default_after_min", 30)
         self.max_ci_failures = lc.get("max_ci_failures", 3)
         self.merge_poll_s = lc.get("merge_poll_s", 60)
         self.max_attempts = cfg["budgets"].get("max_attempts", 3)
@@ -160,21 +187,68 @@ class Loop:
         res, _ = self._call("summarizer", tail, step)
         return res.text.strip() if res and res.text.strip() else gates.trim(tail)
 
+    def _default_after(self, step):
+        """Minutos hasta aplicar la recomendada; None (espera sin límite) en critical y training."""
+        return None if self._cls(step) in NEEDS_OK else self.default_after_min
+
+    def _decide(self, step, q):
+        """Pregunta `q` por el canal. Devuelve (respuesta, texto de la respuesta); bloquea si pausa."""
+        answer, source = self.channel.decide(step.id, q, self._default_after(step))
+        if answer is None:
+            self._block(step, f"pausado a petición tuya: {q.title}")
+        opt = None if source == "text" else q.option(answer)
+        reply = f"{opt.key}: {opt.text} — {opt.consequence}" if opt else f"(texto libre) {answer}"
+        if source == "default":
+            line = f"Sin respuesta en {self.default_after_min} min: se aplicó la recomendada de «{q.title}»: {reply}"
+            self._note(step, line)
+            self.state.add_decision(step.id, "loop", line)
+        else:
+            self._note(step, f"respuesta del usuario: {reply}")
+        return answer, reply
+
     def _ask(self, step, stage_hint):
-        """Pasa a la persona el questions.md que dejó un rol. Si no responde o elige C, bloquea."""
+        """Pasa a la persona el questions.md que dejó un rol, ya validado. Si el formato falla, la
+        pregunta vuelve al agente; si el usuario pausa, bloquea."""
         d = self.runs_dir(step)
         text = _read(d / "questions.md")
-        question, options = parse_questions(text)
-        answer = self.channel.ask(step.id, question, options)
+        try:
+            q = questions.parse(text)
+        except questions.QuestionError as e:
+            return self._bad_question(step, text, e.errors)
+        self.state.set_setting(f"qretry:{step.id}", 0)
+        (d / "question_errors.md").unlink(missing_ok=True)
+        _, reply = self._decide(step, q)
         (d / "questions.md").replace(d / "questions.answered.md")
-        if answer is None or answer.upper() == "C":
-            self._block(step, f"pausado a petición tuya ({stage_hint}): {question}")
-        letters = dict(options)
-        reply = (f"{answer.upper()}: {letters[answer.upper()]}" if answer.upper() in letters
-                 else f"(texto libre) {answer}")
-        self._note(step, f"respuesta del usuario: {reply}")
         with open(d / "answer.md", "a", encoding="utf-8", newline="\n") as f:
-            f.write(f"Pregunta: {question}\nRespuesta: {reply}\n\n")
+            f.write(f"Pregunta: {q.title}. {q.problem}\nRespuesta: {reply}\n\n")
+
+    def _bad_question(self, step, text, errors):
+        d = self.runs_dir(step)
+        key = f"qretry:{step.id}"
+        tries = int(self.state.get_setting(key, 0))
+        (d / "questions.md").replace(d / "questions.invalid.md")
+        self._note(step, f"pregunta con formato inválido ({tries + 1}): " + "; ".join(errors))
+        if tries < QUESTION_RETRIES:
+            self.state.set_setting(key, tries + 1)
+            (d / "question_errors.md").write_text(
+                "Tu questions.md anterior no es válida y no se ha enviado:\n" + "\n".join(f"- {e}" for e in errors)
+                + "\nEscríbela de nuevo con el formato exacto de la skill step-protocol (YAML con titulo, problema, "
+                  "por_que_importa, motivo_para_preguntar, recomendada, opciones y detalles).\n",
+                encoding="utf-8", newline="\n")
+            return
+        self.state.set_setting(key, 0)
+        (d / "question_errors.md").unlink(missing_ok=True)
+        rec = questions.recommended_option(text)
+        if not rec:
+            self._block(step, "el agente no supo formular la pregunta (formato inválido tras "
+                              f"{QUESTION_RETRIES} intentos) y no dio una opción recomendada válida; "
+                              "mira questions.invalid.md")
+        line = f"Pregunta inválida tras {QUESTION_RETRIES} intentos: se aplicó la recomendada ({rec[0]}: {rec[1]})"
+        self._note(step, line)
+        self.state.add_decision(step.id, "loop", line)
+        self.channel.notify(f"{step.id}: una pregunta del agente no cumplía el formato; apliqué la recomendada: {rec[1]}.")
+        with open(d / "answer.md", "a", encoding="utf-8", newline="\n") as f:
+            f.write(f"Pregunta mal formada; se aplicó la recomendada.\nRespuesta: {rec[0]}: {rec[1]}\n\n")
 
     def _ensure_branch(self, step):
         branch = step_branch(step.id)
@@ -228,6 +302,32 @@ class Loop:
         deps = self.dependents(step_id)
         tail = f" Siguen adelante sin él: {', '.join(deps)}." if deps else ""
         return f"{step_id} saltado (marcado como saltado, no como hecho).{tail}"
+
+    def reopen(self, step_id, comment):
+        """/revisar: reabre un paso (hecho o no) para planificarlo de nuevo con el comentario del usuario."""
+        if step_id not in self.by_id:
+            return f"El paso {step_id} no existe."
+        comment = " ".join((comment or "").split())
+        if not comment:
+            return f"Falta el comentario: /revisar {step_id} lo que no te gusta."
+        step = self.by_id[step_id]
+        phase = self.state.phase(step.phase)
+        if phase and phase[0] == "merged":
+            return (f"La fase {step.phase} ya está fusionada: {step_id} no se puede reabrir. "
+                    "Crea un paso nuevo con el cambio.")
+        d = self.runs_dir(step)
+        d.mkdir(parents=True, exist_ok=True)
+        for name in ("plan.md", "feedback.md", "review.json", "questions.md"):
+            (d / name).unlink(missing_ok=True)
+        (d / "plan_feedback.md").write_text(
+            f"El usuario ha revisado las decisiones tomadas en este paso y pide cambios: {comment}\n",
+            encoding="utf-8", newline="\n")
+        self.state.set_status(step_id, "pending")
+        self.state.set_stage(step_id, "plan")
+        self.state.reset_counters(step_id)
+        self._note(step, f"reabierto por el usuario: {comment}")
+        self.state.add_decision(step_id, "usuario", f"Reabierto por el usuario: {comment}"[:300])
+        return f"{step_id} reabierto: vuelve a planificar con tu comentario."
 
     def retry(self, step_id=None):
         """Devuelve a la cola los pasos bloqueados o fallidos (conservan etapa y coste)."""
@@ -292,9 +392,18 @@ class Loop:
         plan = self.runs_dir(step) / "plan.md"
         if not plan.is_file():
             return "el planificador no escribió plan.md ni questions.md"
-        return gates.plan_fault(_read(plan))
+        text = _read(plan)
+        fault = gates.plan_fault(text)
+        if fault is None and decisions_section(text) is None:
+            return "plan.md no tiene la sección `## Decisiones tomadas` (pon `- Ninguna.` si no tomaste ninguna)"
+        return fault
+
+    def _record_decisions(self, step):
+        """Guarda las decisiones del plan.md (las del planificador y las que añada el implementador)."""
+        self.state.replace_decisions(step.id, "planner", decisions_of(_read(self.runs_dir(step) / "plan.md")))
 
     def _after_plan(self, step):
+        self._record_decisions(step)
         return "approve" if self._cls(step) in NEEDS_OK else "implement"
 
     def _stage_plan(self, step):
@@ -307,7 +416,9 @@ class Loop:
         (d / "plan.md").unlink(missing_ok=True)
         before = gates.snapshot(self.target)
         card = build_card(step, d, self._extra(
-            step, ("answer.md", "Respuestas del usuario"), ("plan_feedback.md", "Por qué se rechazó el plan anterior")))
+            step, ("answer.md", "Respuestas del usuario"),
+            ("question_errors.md", "Tu pregunta anterior no es válida"),
+            ("plan_feedback.md", "Por qué se rechazó el plan anterior")))
         _, err = self._call("planner", card, step)
         if err:
             return self._fail(step, "plan", err, "plan_feedback.md")
@@ -336,6 +447,7 @@ class Loop:
             return "implement"
         card = build_card(step, d, self._extra(
             step, ("answer.md", "Respuestas del usuario"),
+            ("question_errors.md", "Tu pregunta anterior no es válida"),
             ("feedback.md", "A corregir (revisor, puertas o CI)")))
         _, err = self._call("implementer", card, step)
         if err:
@@ -368,6 +480,7 @@ class Loop:
         return self._fail(step, "implement", f"Falla la puerta {bad.name}:\n{text}")
 
     def _stage_commit(self, step):
+        self._record_decisions(step)
         s = self.state.get(step.id)
         if s.fixes or s.ci_fails:
             msg = f"fix: {step.id} correcciones tras revisión o CI"
@@ -382,9 +495,13 @@ class Loop:
         review.unlink(missing_ok=True)
         base = phase_branch(step.phase)
         before = gates.snapshot(self.target)
+        decided = decisions_section(_read(d / "plan.md"))
         extra = (f"Rama base: {base}. Mira el cambio con `git diff {base}`.\n\n"
                  f"Resumen del diff:\n{self.ops.diff_stat(base)}\n\n"
                  f"Puertas del orquestador:\n{_read(d / 'gates.txt').strip()}")
+        if decided:
+            extra += ("\n\n## Decisiones tomadas por el agente (comprueba que son razonables y que ninguna "
+                      f"debió preguntarse al usuario)\n{decided}")
         _, err = self._call("reviewer", build_card(step, d, extra), step)
         if err:
             return self._fail(step, "review", err)
@@ -395,8 +512,12 @@ class Loop:
             approved, issues = parse_review(_read(review))
         except ValueError as e:
             return self._fail(step, "review", str(e))
+        minor = [i for i in issues if i.get("severity") not in _SEVERE]
         if approved:
             self._note(step, "revisor: aprobado")
+            if minor:
+                self._note(step, "observaciones menores del revisor: " + "; ".join(
+                    f"{i.get('file') or '(general)'}: {i.get('message', '')}" for i in minor))
             return "ci"
         lines = [f"- [{i.get('severity', '?')}] {i.get('file') or '(general)'}: {i.get('message', '')}"
                  for i in issues]
@@ -406,17 +527,34 @@ class Loop:
         self._note(step, f"revisor: cambios {fixes}: " + "; ".join(lines))
         if fixes <= self.max_fixes:
             return "implement"
-        options = [("A", "otra ronda de correcciones"), ("B", "aprobar tal cual"),
-                   ("C", "lo decido yo, pausa")]
-        answer = self.channel.ask(
-            step.id, f"El revisor rechaza {step.id} por {self.max_fixes + 1}ª vez:\n" + "\n".join(lines), options)
-        if answer and answer.upper() == "A":
+        severe = [i for i in issues if i.get("severity") in _SEVERE]
+        if not severe:  # solo quedan observaciones menores: se aprueba y se anotan
+            (d / "feedback.md").unlink(missing_ok=True)
+            what = "; ".join(f"{i.get('file') or '(general)'}: {i.get('message', '')}" for i in issues)
+            self._note(step, f"aprobado automáticamente con observaciones menores sin corregir: {what}")
+            self.state.add_decision(
+                step.id, "loop", f"Aprobado con {len(issues)} observaciones menores sin corregir: {what}"[:300])
+            return "ci"
+        if fixes <= self.max_fixes + self.extra_fixes:
+            self._note(step, f"ronda extra automática {fixes - self.max_fixes}/{self.extra_fixes}")
+            return "implement"
+        q = questions.build(
+            titulo="Revisión sin acuerdo",
+            problema="El revisor sigue encontrando fallos tras varias rondas de correcciones.",
+            por_que_importa="Seguir cuesta dinero y tiempo, y aprobar deja fallos sin arreglar.",
+            motivo="coste", recomendada="A",
+            opciones=[("A", "Otra ronda de correcciones", "Cuesta unos minutos y algo de dinero más."),
+                      ("B", "Aprobar tal como está", "Se queda con los fallos que señala el revisor.")],
+            detalles="\n".join(lines))
+        answer, reply = self._decide(step, q)
+        if str(answer).upper() == "A":
             self.state.reset_counters(step.id)
             return "implement"
-        if answer and answer.upper() == "B":
+        if str(answer).upper() == "B":
             (d / "feedback.md").unlink(missing_ok=True)
+            self.state.add_decision(step.id, "loop", f"Aprobado tal cual con fallos del revisor pendientes: {reply}"[:300])
             return "ci"
-        self._block(step, "el revisor sigue rechazando y lo dejas en pausa")
+        self._block(step, "el revisor sigue rechazando y no hay una respuesta válida")
 
     def _stage_ci(self, step):
         if not self.ci_enabled:

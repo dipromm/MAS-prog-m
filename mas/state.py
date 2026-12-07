@@ -1,5 +1,6 @@
 """Estado de cada paso en SQLite: estado, intentos y coste."""
 import sqlite3
+from datetime import datetime
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -27,11 +28,21 @@ CREATE TABLE IF NOT EXISTS settings (
     value TEXT NOT NULL
 )
 """
+_DECISIONS = """
+CREATE TABLE IF NOT EXISTS decisions (
+    id     INTEGER PRIMARY KEY AUTOINCREMENT,
+    step   TEXT NOT NULL,
+    ts     TEXT NOT NULL,
+    source TEXT NOT NULL,
+    text   TEXT NOT NULL
+)
+"""
 # Columnas añadidas después del esquema inicial: se migran al abrir una base antigua.
 _EXTRA_COLUMNS = {
     "stage": "TEXT NOT NULL DEFAULT ''",
     "fixes": "INTEGER NOT NULL DEFAULT 0",
     "ci_fails": "INTEGER NOT NULL DEFAULT 0",
+    "done_at": "TEXT NOT NULL DEFAULT ''",   # cuándo pasó a done (resumen diario)
 }
 _COLS = "id, status, attempts, cost, stage, fixes, ci_fails"
 
@@ -48,13 +59,15 @@ class Step:
 
 
 class State:
-    def __init__(self, path):
+    def __init__(self, path, now=datetime.now):
+        self.now = now
         path = Path(path)
         path.parent.mkdir(parents=True, exist_ok=True)
         self._db = sqlite3.connect(path)
         self._db.execute(_SCHEMA)
         self._db.execute(_PHASES)
         self._db.execute(_SETTINGS)
+        self._db.execute(_DECISIONS)
         have = {r[1] for r in self._db.execute("PRAGMA table_info(steps)")}
         for col, decl in _EXTRA_COLUMNS.items():
             if col not in have:
@@ -96,6 +109,37 @@ class State:
         if status not in STATUSES:
             raise ValueError(f"estado inválido: {status}")
         self._update(step_id, "UPDATE steps SET status = ? WHERE id = ?", (status,))
+        if status == "done":
+            self._update(step_id, "UPDATE steps SET done_at = ? WHERE id = ?",
+                         (self.now().isoformat(timespec="seconds"),))
+
+    def done_between(self, start, end):
+        """Pasos que pasaron a done en [start, end), por orden de fecha."""
+        rows = self._db.execute(
+            "SELECT id FROM steps WHERE status = 'done' AND done_at >= ? AND done_at < ? ORDER BY done_at, rowid",
+            (start.isoformat(timespec="seconds"), end.isoformat(timespec="seconds"))).fetchall()
+        return [r[0] for r in rows]
+
+    # ---------- decisiones tomadas sin preguntar al usuario ----------
+
+    def add_decision(self, step_id, source, text):
+        self._db.execute("INSERT INTO decisions (step, ts, source, text) VALUES (?, ?, ?, ?)",
+                         (step_id, self.now().isoformat(timespec="seconds"), source, text))
+        self._db.commit()
+
+    def replace_decisions(self, step_id, source, texts):
+        """Sustituye las decisiones de `source` en el paso (el plan se reescribe y se vuelve a leer)."""
+        self._db.execute("DELETE FROM decisions WHERE step = ? AND source = ?", (step_id, source))
+        for t in texts:
+            self.add_decision(step_id, source, t)
+        self._db.commit()
+
+    def decisions_between(self, start, end):
+        """[(paso, origen, texto, fecha)] de [start, end), por orden de registro."""
+        rows = self._db.execute(
+            "SELECT step, source, text, ts FROM decisions WHERE ts >= ? AND ts < ? ORDER BY id",
+            (start.isoformat(timespec="seconds"), end.isoformat(timespec="seconds"))).fetchall()
+        return [tuple(r) for r in rows]
 
     def add_attempt(self, step_id):
         self._update(step_id, "UPDATE steps SET attempts = attempts + 1 WHERE id = ?", ())
