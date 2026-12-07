@@ -127,6 +127,7 @@ class Runner:
         self.plugin = self.root / paths.get("plugin", "plugin")
         self.target = Path(paths["target"])
         self.ledger = self.root / paths.get("ledger", "ledger.csv")
+        self.runs = self.root / paths.get("runs", "runs")
 
     def run(self, role, card, step, budget_usd=None, timeout_s=None):
         """Ejecuta una sesión del rol con la ficha al final del prompt.
@@ -181,7 +182,7 @@ class Runner:
     def _once(self, role, prompt, step, budget, timeout_s, key=None):
         model = self.cfg["models"][role]
         started = time.monotonic()
-        env = {**os.environ, "MAS_ROLE": role, "MAS_STEP": step}
+        env = {**os.environ, "MAS_ROLE": role, "MAS_STEP": step, "MAS_RUNS": str(self.runs)}
         if self.api_key:  # con clave de MAS manda ella o la suscripción: nunca una ajena del entorno
             env.pop("ANTHROPIC_API_KEY", None)
             if key:

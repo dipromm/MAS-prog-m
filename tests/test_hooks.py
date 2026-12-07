@@ -303,3 +303,15 @@ def test_protect_fails_closed_without_protected_json(monkeypatch):
     monkeypatch.setattr(protect, "PROTECTED", None)
     reason = protect.check_path("src/x.py", "/repo")
     assert reason and "protected.json" in reason
+
+
+def test_protect_cli_honours_mas_runs_for_a_custom_runs_folder(runs):
+    """Con `paths.runs` distinta de `runs` (p. ej. runs-ensayo) el rol escribe ahí y en ningún otro sitio."""
+    import os
+    custom = runs / "mas" / "runs-ensayo"
+    env = {**os.environ, "MAS_ROLE": "planner", "MAS_STEP": "F1-2", "MAS_RUNS": str(custom)}
+    ok = {"tool_name": "Write", "cwd": str(runs / "magic"),
+          "tool_input": {"file_path": str(custom / "F1-2" / "plan.md")}}
+    other = {**ok, "tool_input": {"file_path": str(runs / "mas" / "runs" / "F1-2" / "plan.md")}}
+    assert run_hook("protect", ok, env=env).returncode == 0
+    assert run_hook("protect", other, env=env).returncode == 2

@@ -22,3 +22,23 @@
 
 - Comprobado en WSL2 el 2026-12-07: sin `ANTHROPIC_API_KEY` global (ni en Windows ni en WSL2), el runner lee `MAS_ANTHROPIC_API_KEY` de `.env`, una sesión real de haiku sale por la API (coste $0.0017) y el ledger anota `paid_with=api`.
 - El error real de saldo insuficiente NO se ha visto todavía: los patrones de `credit.exhausted_patterns` son los previstos, no un texto real. Cuando salte, guardar aquí el texto exacto y ajustar `config.yaml`. Lo mismo para el aviso real de límite de uso.
+
+
+## M8 · Ensayo en seco de F1-2 (2026-12-07)
+
+Resultado: F1-2 `done` en `~/magic-ensayo` (rama `step/F1-2`), revisor aprobó. Coste $2.76 en 15 sesiones, todas `ok` y `paid_with=api`. No apareció ningún error real de saldo ni de límite de uso: los patrones de `config.yaml` siguen sin confirmar contra texto real.
+
+Desviaciones respecto al encargo: `mas run --step` no existe, se usó `python -m mas step F1-2`; el ensayo usa `runs-ensayo/`, `ledger-ensayo.csv` y su propia `state.db` (no mezcla con los reales) y un remoto local vacío (`~/magic-ensayo-remote.git`) para no empujar `step/*` ni `phase/*` a GitHub; F1-1 se marcó `skipped` en la base del ensayo para cumplir la dependencia.
+
+Lo que falló (y cómo quedó):
+
+- **El hook `protect.py` tenía `runs/` fijo**: con `paths.runs: runs-ensayo` bloqueaba al planificador (16 turnos y $0.39 sin plan.md). Arreglado: el runner pasa `MAS_RUNS` y el hook lo lee (test en `test_hooks.py` y `test_runner.py`).
+- **El venv de magic debe estar activado al lanzar el piloto**: el hook `stop_gate`/`mas-check` y los comandos de "Hecho cuando" usan el `PATH`. Sin `.venv/bin` en el `PATH` el implementador terminó el paso (85 tests) pero la puerta falló y pidió ayuda por `questions.md`. Las puertas de `gates.py` usan `sys.executable`, así que el piloto también debe correr con el python del venv de magic (con pyyaml instalado), no con `~/mas-venv` (sin numpy/torch, `mas-check` falla). Pendiente: opción `gates.python` en config o activar el venv desde el piloto.
+- **WSL mata los procesos en segundo plano al cerrarse la llamada `wsl -e`**: lanzar con `nohup ... &` no sirve; hay que mantener `wsl` vivo. Desde Git Bash hace falta `MSYS_NO_PATHCONV=1` para que no cambie las rutas `/mnt/c/...`. Un `pgrep -f` dentro de `bash -lc` se encuentra a sí mismo: no sirve de comprobación.
+- **Telegram**: un `URLError` en `getUpdates` (reintento 1/3, se recuperó solo).
+- **El revisor rechazó 3 rondas seguidas** (todas `medium`, sobre `spec/events.yaml`: abreviatura `Dies` y `card_type`, campos de `SpellCast`). Tras `max_fixes: 2` el piloto preguntó por Telegram; tras tu respuesta siguió y aprobó. El texto exacto de la pregunta no se guardó en ningún fichero: conviene que el piloto lo anote en `runs/<paso>/log.md`.
+- **Preguntas de Telegram perdidas al matar el proceso**: hubo dos preguntas (`qid` 1 y 2). La 1 (17:32, `questions.md` del implementador sobre el `PATH` del hook) quedó sin atender porque se mató el proceso mientras esperaba; sus dos pulsaciones (`q1:B`) llegaron después, ya sin nadie esperando, y se descartaron como respuestas sueltas. La 2 (17:45, "el revisor rechaza por 3.ª vez") sí llegó: `q2:A` = otra ronda de correcciones. Mejora pendiente: avisar por Telegram de que una respuesta llegó tarde ("esa pregunta ya no está activa", como ya hace `/skip`) y guardar el texto de cada pregunta en `runs/<paso>/log.md`.
+- **Commits repetidos**: `step/F1-2` tiene 5 commits (`feat`, `fix`, `fix`, `feat`, `fix`); tras reanudar por la pregunta se repitió el `feat: F1-2 ...`. Cosmético, revisar el squash de la fase.
+- **Alcance**: el implementador tocó `.gitignore` de magic (`!spec/*.json`) y `README.md`; añadió 8 eventos fuera de los 19 de la ficha (el revisor lo marcó como `low`). Confirmar con el usuario.
+
+Para ajustar: `step_usd: 3.0` dio justo ($2.76; $0.39 fueron del fallo del hook, descontándolos quedan $2.37). Turnos por sesión: planner 15-16, implementer 6-15, reviewer 7-10, con `max_turns: 40` sobra. El revisor costó más que el implementador ($1.11 en 5 sesiones).

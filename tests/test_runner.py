@@ -342,3 +342,11 @@ def test_old_ledger_gets_the_paid_with_column(env, credit):
     credit.make().run("implementer", "x", step="F1-1")
     rows = env.ledger()
     assert [r["paid_with"] for r in rows] == ["", "api"] and rows[0]["step"] == "1"
+
+
+def test_session_gets_the_runs_folder_from_config(env):
+    """El hook protect.py lee MAS_RUNS: la carpeta de `paths.runs` no puede estar fija en el hook."""
+    env.cfg["paths"]["runs"] = "runs-ensayo"
+    env.scenario({"mode": "ok"})
+    env.make().run("implementer", "x", step="F1-1")
+    assert env.calls()[0]["runs"] == str(env.root / "runs-ensayo")

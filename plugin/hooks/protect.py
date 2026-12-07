@@ -92,8 +92,9 @@ def main():
     except (ValueError, AttributeError):
         return 0
     sys.stderr.reconfigure(encoding="utf-8")  # en Windows el defecto es cp1252
-    reason = check_path(path, cwd, role=os.environ.get("MAS_ROLE"),
-                        step=os.environ.get("MAS_STEP"))
+    # MAS_RUNS: carpeta `paths.runs` de config.yaml (la fija el runner); sin ella, runs/ junto al plugin
+    reason = check_path(path, cwd, role=os.environ.get("MAS_ROLE"), step=os.environ.get("MAS_STEP"),
+                        runs_root=Path(os.environ.get("MAS_RUNS") or RUNS))
     if reason:
         print(f"Bloqueado por protect.py: {reason}. Si el paso lo exige, déjalo en questions.md.",
               file=sys.stderr)
