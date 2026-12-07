@@ -42,3 +42,16 @@ Lo que falló (y cómo quedó):
 - **Alcance**: el implementador tocó `.gitignore` de magic (`!spec/*.json`) y `README.md`; añadió 8 eventos fuera de los 19 de la ficha (el revisor lo marcó como `low`). Confirmar con el usuario.
 
 Para ajustar: `step_usd: 3.0` dio justo ($2.76; $0.39 fueron del fallo del hook, descontándolos quedan $2.37). Turnos por sesión: planner 15-16, implementer 6-15, reviewer 7-10, con `max_turns: 40` sobra. El revisor costó más que el implementador ($1.11 en 5 sesiones).
+
+
+## M8 · Segundo ensayo de F1-2, con preguntas mínimas (2026-12-07)
+
+Resultado: F1-2 `done` en una sola pasada, **0 preguntas** al usuario (ni `qid` ni pulsaciones en la base de Telegram). 7 sesiones y $1.80, todas `ok` y `paid_with=api` (la primera ronda fueron 15 sesiones y $2.76). El revisor pidió 2 rondas (una `high`: el JSON ignorado por `.gitignore`; una `medium`: eventos de maná) y aprobó a la tercera revisión con 4 observaciones `low`, anotadas en `runs-ensayo/F1-2/log.md`. 9 decisiones del planificador guardadas en SQLite. Los resultados de la primera ronda quedan en `runs-ensayo-v1/` y `ledger-ensayo-v1.csv`.
+
+Sin probar en real (solo con fakes): botones «Ver detalles» y «Pausar», la respuesta por defecto a los 30 min, las rondas extra automáticas, `/revisar` y el resumen diario de las 21:00. Con 0 preguntas no hubo ocasión; se verán en el primer paso que pregunte de verdad.
+
+Observaciones:
+
+- El planificador tomó sin preguntar la decisión «añadir eventos extra (maná, efectos continuos, anexos, barajar, mulligan…)», que amplía el vocabulario cerrado de la ficha: roza la condición «cambia QUÉ hace el proyecto». El revisor no la marcó esta vez. Si no te gusta, `/revisar F1-2 <comentario>`. Conviene reforzar en `review-checklist` que ampliar la lista cerrada de la ficha cuenta como cambio de alcance.
+- Las decisiones salen largas (hasta ~230 caracteres): el resumen diario las corta a 200. Pedir al planificador líneas más cortas.
+- Los comandos de Telegram y el resumen diario solo corren mientras hay un proceso sondeando (`run`, `step` o `telegram-listen`).
