@@ -8,6 +8,7 @@ from mas.state import State
 
 STEP_RE = re.compile(r"^F\d+-\d+[a-z]?$")
 ACTIVE = ("planning", "running", "review")
+FINISHED = ("done", "skipped")
 LOG_LINES = 10
 
 
@@ -51,14 +52,16 @@ def status_text(st, cfg, root, now=None):
     lines = []
     if (runs / "pause.flag").exists():
         lines.append("El piloto está en pausa.")
-    pending = [s for s in steps if s.status != "done"]
+    pending = [s for s in steps if s.status not in FINISHED]
     if not pending:
         lines.append("Todo hecho: no queda nada por ejecutar.")
     else:
         phase = _phase(pending[0].id)
         in_phase = [s for s in steps if _phase(s.id) == phase]
         done = sum(s.status == "done" for s in in_phase)
-        lines.append(f"Fase {phase}: {done}/{len(in_phase)} pasos hechos.")
+        skipped_here = sum(s.status == "skipped" for s in in_phase)
+        extra = f", {skipped_here} saltado{'s' if skipped_here != 1 else ''}" if skipped_here else ""
+        lines.append(f"Fase {phase}: {done}/{len(in_phase)} pasos hechos{extra}.")
         active = [s for s in steps if s.status in ACTIVE]
         if active:
             s = active[0]
@@ -69,6 +72,9 @@ def status_text(st, cfg, root, now=None):
         blocked = [s.id for s in steps if s.status in ("blocked", "failed")]
         if blocked:
             lines.append(f"Bloqueados: {', '.join(blocked)}.")
+    skipped = [s.id for s in steps if s.status == "skipped"]
+    if skipped:
+        lines.append(f"Saltados: {', '.join(skipped)}.")
     lines.append(f"Gasto de hoy: ${spent_today(ledger, now):.2f}.")
     return "\n".join(lines)
 

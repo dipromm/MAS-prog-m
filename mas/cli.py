@@ -6,7 +6,7 @@ from pathlib import Path
 
 import yaml
 
-from mas import policy, ref, report, telegram, timeline
+from mas import paths, policy, ref, report, telegram, timeline
 from mas.channel import ConsoleChannel
 from mas.gitops import GitOps
 from mas.loop import DONE, Loop, run_with_idle
@@ -25,7 +25,10 @@ def load_config(path=None):
     path = Path(path) if path else ROOT / "config.yaml"
     if not path.exists():
         return {}
-    return yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    cfg = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    if isinstance(cfg.get("paths"), dict):  # C:\... y /mnt/c/... valen en ambos sistemas
+        cfg["paths"] = paths.native_paths(cfg["paths"])
+    return cfg
 
 
 def default_db(cfg_path=None):
@@ -70,7 +73,7 @@ def cmd_next(args):
     with State(args.db) as st:
         timeline.sync_state(st, steps)
         current = {s.id: s.status for s in st.all()}
-    done = {i for i, s in current.items() if s == "done"}
+    done = {i for i, s in current.items() if s in ("done", "skipped")}
     skip = {s.id for s in steps
             if policy.class_of(classes, s.id) == "manual" or current[s.id] in NOT_RUNNABLE}
     step = timeline.next_step(steps, done, skip)
@@ -198,7 +201,10 @@ def cmd_telegram_listen(args):
         raise ConfigError("telegram-listen necesita `channel: telegram` en config.yaml")
     channel = build_channel(args)
     try:
-        channel.start()
+        if not channel.start():
+            print("Otro proceso ya está sondeando Telegram: este no escucha. Para el otro y repite.",
+                  file=sys.stderr)
+            return 1
         with State(args.db) as st:
             build_loop(args, st, channel)  # enlaza /pause, /skip... con el estado; no ejecuta nada
             channel.notify("Piloto escuchando. Prueba /status. Ctrl+C en el PC para salir.")

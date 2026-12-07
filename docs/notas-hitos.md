@@ -14,5 +14,6 @@
 - Para el ensayo: clon de `magic` en el sistema de ficheros de WSL2 (`~/magic`) por velocidad de cargo.
 - Telegram: en el primer arranque (sin offset guardado) se descarta lo que hubiera pendiente en getUpdates, para no ejecutar órdenes viejas. Si algo no llega, es lo primero que hay que mirar.
 - Telegram: el bot no está probado contra la API real; la prueba manual de M7 es `python -m mas telegram-setup`, poner `channel: telegram`, `python -m mas telegram-listen` y `/status` desde el móvil. Con `channel: telegram`, `mas run` queda esperando órdenes (/resume, /retry, /skip) cuando se bloquea.
-- `/skip` da el paso por hecho (los que dependen de él empiezan); `/retry` reencola los bloqueados; `/resume` solo quita la pausa.
+- `/skip F3-6` pide confirmación con botones (lista lo que depende del paso) y lo marca `skipped`, no `done`: lo que depende de él empieza igualmente y el PR de la fase lo lista como saltado. `/retry` reencola los bloqueados; `/resume` solo quita la pausa.
+- Un solo proceso sondea Telegram (lock en la tabla `tg_lock` de `state.db`, con latido). Un segundo proceso avisa y no sondea; si el titular murió en el mismo equipo, se toma el relevo al instante. Entre WSL2 y Windows (otro `sys.platform`) solo caduca por falta de latido (`telegram.lock_lease_s`, 120 s).
 

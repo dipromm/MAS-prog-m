@@ -317,3 +317,25 @@ def test_telegram_listen_announces_and_answers_status_until_ctrl_c(tmp_path, fak
     assert any("escuchando" in t.lower() for t in texts)
     assert any("Fase F1" in t for t in texts)  # /status contestado desde el hilo de sondeo
     assert TOKEN not in capsys.readouterr().out
+
+
+def test_next_treats_skipped_as_satisfied(tmp_path, capsys):
+    run(tmp_path, *plan_args(tmp_path), "next")
+    with State(tmp_path / "x.db") as st:
+        st.set_status("F1-1", "skipped")
+    capsys.readouterr()
+    run(tmp_path, *plan_args(tmp_path), "next")
+    assert capsys.readouterr().out.split()[0] == "F1-2"
+
+
+def test_telegram_listen_refuses_when_another_process_already_polls(tmp_path, fake, capsys, monkeypatch):
+    import os
+    monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
+    monkeypatch.delenv("TELEGRAM_CHAT_ID", raising=False)
+    cfg, _ = tg_cfg(tmp_path, fake, env_text=f"TELEGRAM_BOT_TOKEN={TOKEN}\nTELEGRAM_CHAT_ID={CHAT}\n")
+    tg.Inbox(tmp_path / "x.db").lock_acquire("otro-proceso", pid=os.getpid())
+    assert main(["--config", str(cfg), "--plan", str(ROOT / "plan"), "--out", str(tmp_path / "out"),
+                 "telegram-listen"]) == 1
+    out = capsys.readouterr()
+    assert "otro proceso" in (out.out + out.err).lower() and TOKEN not in out.out + out.err
+    assert fake.calls("getUpdates") == []  # no sondeó

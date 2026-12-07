@@ -24,6 +24,7 @@ from mas.gitops import GitOpsError, phase_branch, step_branch
 from mas.runner import BudgetExceeded, RunnerError, RunnerTimeout
 
 DONE, BLOCKED, PAUSED = "done", "blocked", "paused"
+FINISHED = ("done", "skipped")  # un paso saltado cuenta como resuelto para lo que depende de él
 NEEDS_OK = ("critical", "training")  # `training`: hoy solo el OK del plan; lanzar y vigilar el entreno no está
 STATUS_OF = {"prepare": "planning", "plan": "planning", "approve": "planning", "implement": "running",
              "gates": "running", "commit": "running", "review": "review", "ci": "running",
@@ -198,16 +199,35 @@ class Loop:
     def step_status(self, step_id):
         return self._status(step_id) if step_id in self.by_id else None
 
+    def dependents(self, step_id):
+        """Pasos que dependen de `step_id`, directa o indirectamente, en el orden del timeline."""
+        if step_id not in self.by_id:
+            return []
+        found, changed = {step_id}, True
+        while changed:
+            changed = False
+            for s in self.steps:
+                if s.id not in found and any(d in found for d in s.depende):
+                    found.add(s.id)
+                    changed = True
+        return [s.id for s in self.steps if s.id in found and s.id != step_id]
+
     def skip(self, step_id):
-        """Da el paso por hecho sin ejecutarlo (los que dependen de él podrán empezar)."""
+        """Marca el paso como `skipped` (no `done`) sin ejecutarlo: lo que depende de él podrá
+        empezar y el PR de la fase lo listará como saltado. El canal pide confirmación antes."""
         if step_id not in self.by_id:
             return f"El paso {step_id} no existe."
-        if self._status(step_id) == "done":
+        status = self._status(step_id)
+        if status == "done":
             return f"{step_id} ya estaba hecho."
-        self.state.set_status(step_id, "done")
+        if status == "skipped":
+            return f"{step_id} ya estaba saltado."
+        self.state.set_status(step_id, "skipped")
         self.state.set_stage(step_id, "")
         self._note(self.by_id[step_id], "saltado por el usuario")
-        return f"{step_id} saltado: marcado como hecho."
+        deps = self.dependents(step_id)
+        tail = f" Siguen adelante sin él: {', '.join(deps)}." if deps else ""
+        return f"{step_id} saltado (marcado como saltado, no como hecho).{tail}"
 
     def retry(self, step_id=None):
         """Devuelve a la cola los pasos bloqueados o fallidos (conservan etapa y coste)."""
@@ -232,8 +252,8 @@ class Loop:
     def run_step(self, step_id):
         """Ejecuta (o reanuda) un paso. Devuelve "done", "blocked" o "paused"."""
         step = self.by_id[step_id]
-        unmet = [d for d in step.depende if self._status(d) != "done"]
-        if self._status(step_id) == "done":
+        unmet = [d for d in step.depende if self._status(d) not in FINISHED]
+        if self._status(step_id) in FINISHED:
             return DONE
         if unmet:
             raise ValueError(f"{step_id} depende de pasos sin hacer: {', '.join(unmet)}")
@@ -246,7 +266,7 @@ class Loop:
                 self.channel.pump()  # órdenes del móvil (/pause, /skip...) entre etapas
                 if self.paused():
                     return PAUSED
-                if self._status(step_id) == "done":  # /skip lo dio por hecho
+                if self._status(step_id) in FINISHED:  # /skip lo dio por resuelto
                     return DONE
                 self.state.set_stage(step_id, stage)
                 self.state.set_status(step_id, STATUS_OF[stage])
@@ -433,8 +453,8 @@ class Loop:
 
     def _runnable(self, steps):
         return [s for s in steps
-                if self._status(s.id) not in ("done", "blocked", "failed")
-                and all(self._status(d) == "done" for d in s.depende)]
+                if self._status(s.id) not in (*FINISHED, "blocked", "failed")
+                and all(self._status(d) in FINISHED for d in s.depende)]
 
     def _phase_cost(self, steps):
         return sum(self.state.get(s.id).cost for s in steps)
@@ -454,7 +474,7 @@ class Loop:
         row = self.state.phase(phase)
         if row and row[0] == "merged":
             return DONE
-        if not row and all(self._status(s.id) == "done" for s in steps):
+        if not row and all(self._status(s.id) in FINISHED for s in steps):
             return DONE  # hecha desde el timeline: no hay nada que fusionar
         while True:
             self.channel.pump()
@@ -483,16 +503,27 @@ class Loop:
             manual = [s for s in runnable if self._cls(s) == "manual"]
             if manual:
                 if self.channel.wait_manual(manual[0].id):
-                    self.state.set_status(manual[0].id, "done")
+                    if self._status(manual[0].id) != "skipped":  # un /skip no se pisa con done
+                        self.state.set_status(manual[0].id, "done")
                     self.state.set_stage(manual[0].id, "")
                     continue
                 self._announce_stop(phase, steps, f"el paso manual {manual[0].id} no está hecho")
                 return BLOCKED
             break
-        if any(self._status(s.id) != "done" for s in steps):
+        if any(self._status(s.id) not in FINISHED for s in steps):
             self._announce_stop(phase, steps, "no quedan pasos que el piloto pueda ejecutar")
             return BLOCKED
         return self._finish_phase(phase, steps)
+
+    def _pr_body(self, steps):
+        def lines(group):
+            return "\n".join(f"- {s.id} · {s.title} (${self.state.get(s.id).cost:.2f})" for s in group)
+        done = [s for s in steps if self._status(s.id) == "done"]
+        skipped = [s for s in steps if self._status(s.id) == "skipped"]
+        body = f"Pasos hechos por el piloto:\n\n{lines(done)}\n"
+        if skipped:
+            body += f"\nPasos saltados (sin hacer, por orden tuya):\n\n{lines(skipped)}\n"
+        return body
 
     def _finish_phase(self, phase, steps):
         branch = phase_branch(phase)
@@ -502,9 +533,7 @@ class Loop:
             status = (self.state.phase(phase) or ("open", ""))[0]
             if status == "open":
                 self.ops.push(branch)
-                body = "\n".join(f"- {s.id} · {s.title} (${self.state.get(s.id).cost:.2f})" for s in steps)
-                url = self.ops.open_pr(phase, f"{phase}: {steps[0].phase_title}",
-                                       f"Pasos hechos por el piloto:\n\n{body}\n")
+                url = self.ops.open_pr(phase, f"{phase}: {steps[0].phase_title}", self._pr_body(steps))
                 self.state.set_phase(phase, "pr", url)
                 status = "pr"
             if status == "pr":
@@ -516,7 +545,10 @@ class Loop:
                 self.state.set_phase(phase, "ready")
                 status = "ready"
             url = self.state.phase(phase)[1]
-            self.channel.notify(f"Fase {phase} terminada: el PR a main está listo para que lo fusiones. {url}")
+            skipped = [s.id for s in steps if self._status(s.id) == "skipped"]
+            warn = f" Ojo: hay pasos saltados sin hacer: {', '.join(skipped)}." if skipped else ""
+            self.channel.notify(f"Fase {phase} terminada: el PR a main está listo para que lo fusiones. "
+                                f"{url}{warn}")
             if not self.ops.wait_merged(phase, merge_poll_s=self.merge_poll_s, stop=self.paused):
                 return PAUSED
             self.state.set_phase(phase, "merged")

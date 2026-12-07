@@ -3,7 +3,7 @@ import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
 
-STATUSES = ("pending", "planning", "running", "review", "blocked", "done", "failed")
+STATUSES = ("pending", "planning", "running", "review", "blocked", "done", "failed", "skipped")
 PHASE_STATUSES = ("open", "pr", "ready", "merged")  # abierta, PR creado, CI verde, fusionada
 
 _SCHEMA = """

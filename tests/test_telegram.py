@@ -1,7 +1,11 @@
 """TelegramChannel, Api, sondeo y .env contra un servidor HTTP falso (nunca Telegram real)."""
 import json
+import os
+import subprocess
+import sys
 import threading
 import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -35,7 +39,7 @@ class Ctl:
     """Controlador de pega: guarda lo que el canal le pide al bucle."""
 
     def __init__(self):
-        self.calls, self.statuses = [], {}
+        self.calls, self.statuses, self.deps = [], {}, {}
 
     def request_pause(self):
         self.calls.append(("pause",))
@@ -47,7 +51,7 @@ class Ctl:
 
     def skip(self, step_id):
         self.calls.append(("skip", step_id))
-        self.statuses[step_id] = "done"
+        self.statuses[step_id] = "skipped"
         return f"{step_id} saltado."
 
     def retry(self, step_id=None):
@@ -56,6 +60,9 @@ class Ctl:
 
     def step_status(self, step_id):
         return self.statuses.get(step_id, "pending")
+
+    def dependents(self, step_id):
+        return self.deps.get(step_id, [])
 
 
 @pytest.fixture
@@ -78,6 +85,19 @@ def w(tmp_path, fake):
     chan.attach(ctl)
     return SimpleNamespace(fake=fake, api=api, inbox=inbox, poller=poller, chan=chan, ctl=ctl,
                            logs=logs, sleeps=sleeps, script=script, db=tmp_path / "state.db")
+
+
+def press_confirm(w, yes=True):
+    """Pulsa Saltar (yes) o Cancelar en la última confirmación de /skip."""
+    row = 0 if yes else 1
+    data = w.fake.calls("sendMessage")[-1]["reply_markup"]["inline_keyboard"][row][0]["callback_data"]
+    w.fake.add_callback(data)
+    w.poller.poll_once()
+
+
+def make_poller(w, **kw):
+    api = tg.Api(TOKEN, base=w.fake.url, sleep=lambda s: None)
+    return tg.Poller(api, tg.Inbox(w.db), CHAT, Reader(), long_poll_s=0, log=w.logs.append, **kw)
 
 
 def button_data(fake, row=0):
@@ -468,6 +488,7 @@ def test_wait_manual_done_button(w):
 
 def test_wait_manual_done_by_skip_command(w):
     w.script.append(lambda: (w.fake.add_message("/skip F1-0"), w.poller.poll_once()))
+    w.script.append(lambda: press_confirm(w))
     assert w.chan.wait_manual("F1-0") is True and ("skip", "F1-0") in w.ctl.calls
 
 
@@ -479,18 +500,17 @@ def test_wait_manual_false_on_pause(w):
 # ---------- órdenes entre etapas ----------
 
 def test_pump_applies_queued_commands_and_reports_the_result(w):
-    for t in ("/pause", "/resume", "/skip F1-2", "/retry", "/retry F1-3"):
+    for t in ("/pause", "/resume", "/retry", "/retry F1-3"):
         w.fake.add_message(t)
     w.poller.poll_once()
     before = len(w.fake.sent_texts())
     w.chan.pump()
-    assert w.ctl.calls == [("pause",), ("resume",), ("skip", "F1-2"), ("retry", None), ("retry", "F1-3")]
+    assert w.ctl.calls == [("pause",), ("resume",), ("retry", None), ("retry", "F1-3")]
     replies = w.fake.sent_texts()[before:]
-    assert replies == ["Pausa activada.", "Pausa quitada.", "F1-2 saltado.", "2 pasos reencolados.",
-                       "2 pasos reencolados."]
+    assert replies == ["Pausa activada.", "Pausa quitada.", "2 pasos reencolados.", "2 pasos reencolados."]
     assert w.inbox.pending(kinds=("command",)) == []
     w.chan.pump()
-    assert len(w.ctl.calls) == 5  # cada orden se aplica una sola vez
+    assert len(w.ctl.calls) == 4  # cada orden se aplica una sola vez
 
 
 def test_pump_skip_without_id_explains_usage(w):
@@ -529,8 +549,9 @@ def test_idle_waits_until_resume_or_retry_or_skip(w):
 def test_idle_resume_and_skip(w):
     w.script.append(lambda: (w.fake.add_message("/resume"), w.poller.poll_once()))
     assert w.chan.idle("paused") is True
-    w.script.append(lambda: (w.fake.add_message("/skip F1-1"), w.poller.poll_once()))
+    w.script += [lambda: (w.fake.add_message("/skip F1-1"), w.poller.poll_once()), lambda: press_confirm(w)]
     assert w.chan.idle("blocked") is True
+    assert ("skip", "F1-1") in w.ctl.calls
 
 
 def test_close_stops_the_poller(w):
@@ -649,3 +670,196 @@ def test_listen_without_stop_event_stops_on_keyboard_interrupt(w):
     w.script.append(interrupt)
     with pytest.raises(KeyboardInterrupt):
         w.chan.listen()
+
+
+# ---------- /skip pide confirmación ----------
+
+def test_skip_asks_for_confirmation_listing_dependents_and_does_not_skip_yet(w):
+    w.ctl.deps["F1-2"] = ["F1-3", "F2-1"]
+    w.fake.add_message("/skip F1-2")
+    w.poller.poll_once()
+    w.chan.pump()
+    assert w.ctl.calls == []
+    sent = w.fake.calls("sendMessage")[-1]
+    assert "F1-2" in sent["text"] and "F1-3, F2-1" in sent["text"] and "no hecho" in sent["text"]
+    rows = sent["reply_markup"]["inline_keyboard"]
+    assert [r[0]["text"] for r in rows] == ["Saltar", "Cancelar"]
+    assert all(len(r[0]["callback_data"].encode()) <= 64 for r in rows)
+
+
+def test_skip_without_dependents_says_so(w):
+    w.fake.add_message("/skip F1-2")
+    w.poller.poll_once()
+    w.chan.pump()
+    assert "ningún paso depende" in w.fake.calls("sendMessage")[-1]["text"].lower()
+
+
+def test_skip_confirmed_marks_it_skipped_once_and_clears_the_buttons(w):
+    w.fake.add_message("/skip F1-2")
+    w.poller.poll_once()
+    w.chan.pump()
+    press_confirm(w)
+    w.chan.pump()
+    assert w.ctl.calls == [("skip", "F1-2")]
+    assert w.fake.sent_texts()[-1] == "F1-2 saltado."
+    assert w.fake.calls("editMessageReplyMarkup")
+    w.chan.pump()
+    assert w.ctl.calls == [("skip", "F1-2")]
+
+
+def test_skip_cancelled_does_nothing(w):
+    w.fake.add_message("/skip F1-2")
+    w.poller.poll_once()
+    w.chan.pump()
+    press_confirm(w, yes=False)
+    w.chan.pump()
+    assert w.ctl.calls == [] and "Cancelado" in w.fake.sent_texts()[-1]
+
+
+def test_skip_of_done_unknown_or_skipped_step_needs_no_confirmation(w):
+    w.ctl.statuses.update({"F1-1": "done", "F1-2": "skipped", "F9-9": None})
+    for step in ("F1-1", "F1-2", "F9-9"):
+        w.fake.add_message(f"/skip {step}")
+    w.poller.poll_once()
+    w.chan.pump()
+    assert [c[1] for c in w.ctl.calls] == ["F1-1", "F1-2", "F9-9"]
+    assert all("reply_markup" not in p for p in w.fake.calls("sendMessage")[-3:])
+
+
+def test_stale_skip_confirmation_is_refused(w):
+    w.fake.add_callback("s999:YES")
+    w.poller.poll_once()
+    w.chan.pump()
+    assert w.ctl.calls == [] and "ya no está activa" in w.fake.sent_texts()[-1]
+
+
+def test_skip_confirmation_works_while_a_question_is_pending(w):
+    w.script += [
+        lambda: (w.fake.add_message("/skip F1-1"), w.poller.poll_once()),
+        lambda: press_confirm(w),
+        lambda: (w.fake.add_callback(w.fake.calls("sendMessage")[0]["reply_markup"]["inline_keyboard"][0][0]
+                                     ["callback_data"]), w.poller.poll_once()),
+    ]
+    assert w.chan.ask("F1-3", "¿?", OPTIONS) == "A"
+    assert ("skip", "F1-1") in w.ctl.calls
+
+
+def test_idle_does_not_leave_until_the_skip_is_confirmed(w):
+    w.script += [lambda: (w.fake.add_message("/skip F1-1"), w.poller.poll_once()),
+                 lambda: press_confirm(w, yes=False),
+                 lambda: (w.fake.add_message("/retry"), w.poller.poll_once())]
+    assert w.chan.idle("blocked") is True
+    assert w.ctl.calls == [("retry", None)]
+
+
+# ---------- un solo proceso sondea ----------
+
+def test_first_poller_takes_the_lock_and_releases_it_on_stop(w):
+    assert w.poller.start() is True
+    holder = w.inbox.lock_holder()
+    assert holder["pid"] == os.getpid() and holder["owner"] == w.poller.owner
+    w.poller.stop()
+    assert w.inbox.lock_holder() is None
+
+
+def test_second_poller_does_not_poll_and_says_why(w):
+    assert w.poller.start()
+    try:
+        second = make_poller(w)
+        assert second.start() is False and not second.running()
+        assert second.holder["pid"] == os.getpid()
+        assert any("otro proceso" in l.lower() and str(os.getpid()) in l for l in w.logs)
+    finally:
+        w.poller.stop()
+
+
+def test_channel_start_warns_in_log_and_telegram_when_another_process_polls(w):
+    w.poller.start()
+    try:
+        poller2 = make_poller(w)
+        chan2 = tg.TelegramChannel(w.api, tg.Inbox(w.db), CHAT, poller=poller2, poll_interval_s=1,
+                                   sleep=lambda s: None)
+        assert chan2.start() is False
+        assert any("otro proceso" in t.lower() and str(os.getpid()) in t for t in w.fake.sent_texts())
+        assert any("otro proceso" in l.lower() for l in w.logs)
+    finally:
+        w.poller.stop()
+    assert chan2.start() is True
+    chan2.close()
+
+
+def test_channel_start_without_poller_is_fine(w):
+    assert tg.TelegramChannel(w.api, w.inbox, CHAT).start() is True
+
+
+def test_start_is_idempotent_for_the_owner(w):
+    assert w.poller.start() and w.poller.start()
+    w.poller.stop()
+
+
+def test_lock_of_a_dead_process_is_taken_over_at_once(w):
+    ok, _ = w.inbox.lock_acquire("fantasma", pid=99999999)
+    assert ok
+    second = make_poller(w)
+    assert second.start() is True
+    assert w.inbox.lock_holder()["owner"] == second.owner
+    second.stop()
+
+
+def test_lock_of_a_live_process_on_this_host_is_respected(w):
+    w.inbox.lock_acquire("otro", pid=os.getpid())
+    assert make_poller(w).start() is False
+
+
+def test_lock_of_a_live_pid_with_an_ancient_heartbeat_is_taken_over(w):
+    w.inbox.lock_acquire("otro", pid=os.getpid(), now=lambda: time.time() - 100000)  # pid reutilizado
+    second = make_poller(w)
+    assert second.start() is True
+    second.stop()
+
+
+def test_lock_of_another_host_expires_by_heartbeat(w):
+    w.inbox.lock_acquire("remoto", pid=1, host="otra-maquina|linux")
+    assert make_poller(w).start() is False
+    w.inbox.lock_acquire("remoto", pid=1, host="otra-maquina|linux", now=lambda: time.time() - 1000)
+    second = make_poller(w)
+    assert second.start() is True
+    second.stop()
+
+
+def test_heartbeat_is_refreshed_and_losing_the_lock_stops_the_poller_without_deleting_it(w):
+    assert w.poller.start()
+    first = w.inbox.lock_holder()["beat"]
+    deadline = time.time() + 5
+    while time.time() < deadline and w.inbox.lock_holder()["beat"] <= first:
+        time.sleep(0.02)
+    assert w.inbox.lock_holder()["beat"] > first
+    with w.inbox._db() as db:
+        db.execute("UPDATE tg_lock SET owner = 'ladron'")
+    deadline = time.time() + 5
+    while time.time() < deadline and w.poller.running():
+        time.sleep(0.02)
+    assert not w.poller.running() and any("lock" in l.lower() for l in w.logs)
+    w.poller.stop()
+    assert w.inbox.lock_holder()["owner"] == "ladron"
+
+
+def test_lock_between_real_processes_and_recovery_after_a_crash(w):
+    from mas.runner import _kill_tree
+    root = str(Path(__file__).resolve().parent.parent)
+    code = ("import sys, time\nsys.path.insert(0, sys.argv[2])\nfrom mas.telegram import Inbox\n"
+            "ok, _ = Inbox(sys.argv[1]).lock_acquire('hijo')\nprint('LOCKED' if ok else 'NO', flush=True)\n"
+            "time.sleep(60)\n")
+    proc = subprocess.Popen([sys.executable, "-c", code, str(w.db), root], stdout=subprocess.PIPE, text=True)
+    try:
+        assert proc.stdout.readline().strip() == "LOCKED"
+        assert make_poller(w).start() is False  # el hijo vive: no se sondea
+        assert w.inbox.lock_holder()["owner"] == "hijo"
+        _kill_tree(proc)  # se cae sin soltar el lock
+        proc.wait(10)
+        second = make_poller(w)
+        assert second.start() is True  # su pid ya no existe: toma el relevo sin esperar
+        second.stop()
+    finally:
+        if proc.poll() is None:
+            _kill_tree(proc)

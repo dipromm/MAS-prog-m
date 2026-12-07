@@ -33,7 +33,8 @@ class Channel:
         return False
 
     def start(self):
-        """Arranca lo que haga falta en segundo plano (sondeo de Telegram)."""
+        """Arranca lo que haga falta en segundo plano (sondeo de Telegram). False si no se pudo."""
+        return True
 
     def close(self):
         """Para lo que `start` arrancó."""

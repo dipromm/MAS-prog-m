@@ -17,4 +17,8 @@ packages = ["mas"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-markers = ["real_gates: el bucle ejecuta pytest de verdad en el repo objetivo (lento)"]
+markers = [
+    "real_gates: el bucle ejecuta pytest de verdad en el repo objetivo (lento)",
+    "slow: lento (pytest real, procesos reales); `pytest -m \"not slow\"` los salta",
+]
+addopts = "--strict-markers"

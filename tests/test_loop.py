@@ -674,19 +674,50 @@ def test_request_pause_and_resume_toggle_the_flag(world):
     assert "quitada" in loop.request_resume().lower() and not loop.paused()
 
 
-def test_skip_marks_the_step_done_and_dependents_can_run(world):
+def test_skip_marks_the_step_skipped_not_done_dependents_run_and_the_pr_lists_it(world):
     loop = world.loop()
     assert "F1-1" in loop.skip("F1-1")
-    assert world.state.get("F1-1").status == "done" and loop.step_status("F1-1") == "done"
+    assert world.state.get("F1-1").status == "skipped" and loop.step_status("F1-1") == "skipped"
     assert loop.run() == "done"
     assert "F1-1" not in {c["env"]["MAS_STEP"] for c in world.calls()}
+    assert world.state.get("F1-1").status == "skipped"  # nadie lo pisa con done
+    assert [world.state.get(i).status for i in ("F1-2", "F1-3")] == ["done", "done"]
+    create = world.gh_calls("pr", "create")[0]
+    before, after = create[create.index("--body") + 1].split("saltados")
+    assert "F1-2" in before and "F1-3" in before and "F1-1" not in before and "F1-1" in after
+    assert any("saltad" in n.lower() and "F1-1" in n for n in world.channel.notes)
 
 
-def test_skip_unknown_and_already_done(world):
+def test_skip_unknown_done_and_skipped(world):
     loop = world.loop()
     assert "no existe" in loop.skip("F9-9")
     loop.skip("F1-1")
-    assert "ya estaba hecho" in loop.skip("F1-1")
+    assert "ya estaba saltado" in loop.skip("F1-1")
+    world.state.set_status("F1-2", "done")
+    assert "ya estaba hecho" in loop.skip("F1-2")
+
+
+def test_dependents_are_transitive_in_timeline_order(world):
+    loop = world.loop()
+    assert loop.dependents("F1-1") == ["F1-2", "F1-3"]
+    assert loop.dependents("F1-2") == ["F1-3"]
+    assert loop.dependents("F1-3") == [] and loop.dependents("F9-9") == []
+
+
+def test_retry_does_not_requeue_skipped_steps(world):
+    loop = world.loop()
+    loop.skip("F1-1")
+    assert "No hay pasos bloqueados" in loop.retry()
+    assert world.state.get("F1-1").status == "skipped"
+
+
+def test_a_manual_step_skipped_while_waiting_stays_skipped(world):
+    steps = [("F1-1", "A mano", "Ninguna"), ("F1-2", "Depende", "F1-1")]
+    world.classes = {"F1-1": "manual"}
+    loop = world.loop(steps)
+    world.channel.on_manual = lambda sid: loop.skip(sid)
+    assert loop.run() == "done"
+    assert world.state.get("F1-1").status == "skipped" and world.state.get("F1-2").status == "done"
 
 
 def test_retry_requeues_blocked_and_failed_steps_keeping_stage_and_cost(world):
@@ -826,12 +857,21 @@ def test_pause_command_from_the_phone_stops_the_run_between_stages(tgworld):
     assert any("Pausa quitada" in t for t in w.fake.sent_texts())
 
 
-def test_manual_step_is_marked_done_with_skip_from_the_phone(tgworld):
+def test_manual_step_is_skipped_from_the_phone_after_confirming(tgworld):
     w = tgworld
     steps = [("F1-1", "A mano", "Ninguna"), ("F1-2", "Depende", "F1-1")]
     w.classes = {"F1-1": "manual"}
+
+    def confirm():
+        sent = w.fake.calls("sendMessage")[-1]
+        assert "F1-1" in sent["text"] and "F1-2" in sent["text"]  # avisa de lo que depende de él
+        w.fake.add_callback(sent["reply_markup"]["inline_keyboard"][0][0]["callback_data"])
+        w.poller.poll_once()
     w.script.append(lambda: (w.fake.add_message("/skip F1-1"), w.poller.poll_once()))
+    w.script.append(confirm)
     assert w.loop(steps).run() == "done"
-    assert w.state.get("F1-1").status == "done"
+    assert w.state.get("F1-1").status == "skipped"
     texts = " ".join(w.fake.sent_texts())
     assert "Paso manual F1-1" in texts and "saltado" in texts
+
+

@@ -93,3 +93,17 @@ def test_log_text_without_log_and_with_bad_id(tmp_path):
     assert "no hay registro" in report.log_text(tmp_path / "runs", "F1-1").lower()
     for bad in ("", "../x", "F1-1/../../etc", "foo", "F1"):
         assert "paso no válido" in report.log_text(tmp_path / "runs", bad).lower()
+
+
+def test_status_text_counts_skipped_as_finished_and_lists_them(st, tmp_path):
+    st.set_status("F1-1", "done")
+    st.set_status("F1-2", "skipped")
+    text = report.status_text(st, CFG, tmp_path, NOW)
+    assert "1/3" in text and "1 saltado" in text and "Saltados: F1-2" in text
+
+
+def test_status_text_all_done_or_skipped_is_finished(st, tmp_path):
+    for s in st.all():
+        st.set_status(s.id, "skipped" if s.id == "F1-2" else "done")
+    text = report.status_text(st, CFG, tmp_path, NOW)
+    assert "no queda nada" in text.lower() and "Saltados: F1-2" in text

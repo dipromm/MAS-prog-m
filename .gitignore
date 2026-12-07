@@ -6,3 +6,5 @@ __pycache__/
 target/
 plan/steps/
 plan/ref/
+mas.egg-info/
+config.yaml.save

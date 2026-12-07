@@ -14,12 +14,14 @@ Solo se atiende al chat TELEGRAM_CHAT_ID; cualquier otro se ignora sin responder
 import json
 import os
 import re
+import socket
 import sqlite3
 import sys
 import threading
 import time
 import urllib.error
 import urllib.request
+import uuid
 from contextlib import closing
 from pathlib import Path
 
@@ -29,6 +31,8 @@ LIMIT = 4096          # caracteres máximos por mensaje de Telegram
 OUTBOX_MAX = 200      # mensajes pendientes de enviar que se conservan si Telegram no responde
 DEFAULT_BASE = "https://api.telegram.org"
 STEP_RE = re.compile(r"^F\d+-\d+[a-z]?$")
+SKIP_CB = re.compile(r"^s(\d+):(YES|NO)$")      # botones de la confirmación de /skip
+SAME_HOST_STALE = 5                             # lease_s * esto: tope de un lock de este equipo con pid vivo
 READ_ONLY = ("status", "budget", "log")          # se contestan desde el hilo, sin esperar al bucle
 QUEUED = ("pause", "resume", "skip", "retry")    # las aplica el bucle entre etapas
 CHANGING = ("resume", "retry", "skip")           # las que hacen salir a `idle` de la espera
@@ -42,6 +46,35 @@ HELP = ("Comandos:\n/status  fase, paso en curso y gasto de hoy\n/budget  gasto 
 
 class TelegramError(Exception):
     pass
+
+
+def host_key():
+    """Identifica el equipo y el sistema (un pid de WSL no vale en Windows y al revés)."""
+    return f"{socket.gethostname()}|{sys.platform}"
+
+
+def pid_alive(pid):
+    """¿Existe un proceso con ese pid en este equipo?"""
+    if not isinstance(pid, int) or pid <= 0:
+        return False
+    if sys.platform == "win32":
+        import ctypes
+        k = ctypes.WinDLL("kernel32", use_last_error=True)
+        handle = k.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            return ctypes.get_last_error() == 5  # acceso denegado: existe, pero no es nuestro
+        try:
+            code = ctypes.c_ulong()
+            return bool(k.GetExitCodeProcess(handle, ctypes.byref(code))) and code.value == 259
+        finally:
+            k.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
 
 
 # ---------- .env ----------
@@ -205,6 +238,11 @@ class Inbox:
                     payload TEXT NOT NULL, handled INTEGER NOT NULL DEFAULT 0);
                 CREATE TABLE IF NOT EXISTS tg_outbox (
                     id INTEGER PRIMARY KEY AUTOINCREMENT, method TEXT NOT NULL, payload TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS tg_skips (
+                    qid INTEGER PRIMARY KEY, step_id TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS tg_lock (
+                    id INTEGER PRIMARY KEY CHECK (id = 1), owner TEXT NOT NULL, pid INTEGER NOT NULL,
+                    host TEXT NOT NULL, beat REAL NOT NULL);
             """)
 
     def _db(self):
@@ -245,6 +283,70 @@ class Inbox:
             db.execute("INSERT INTO tg_meta (key, value) VALUES ('qid', '1') "
                        "ON CONFLICT(key) DO UPDATE SET value = CAST(value AS INTEGER) + 1")
             return int(db.execute("SELECT value FROM tg_meta WHERE key = 'qid'").fetchone()["value"])
+
+    # --- confirmaciones de /skip pendientes ---
+    def skip_add(self, qid, step_id):
+        with self._db() as db:
+            db.execute("INSERT OR REPLACE INTO tg_skips (qid, step_id) VALUES (?, ?)", (qid, step_id))
+
+    def skip_pop(self, qid):
+        """Paso de la confirmación `qid` (y la borra), o None si ya no está activa."""
+        with self._db() as db:
+            row = db.execute("SELECT step_id FROM tg_skips WHERE qid = ?", (qid,)).fetchone()
+            db.execute("DELETE FROM tg_skips WHERE qid = ?", (qid,))
+        return row["step_id"] if row else None
+
+    # --- lock: un solo proceso sondea Telegram ---
+    def lock_holder(self):
+        with self._db() as db:
+            row = db.execute("SELECT owner, pid, host, beat FROM tg_lock WHERE id = 1").fetchone()
+        return dict(row) if row else None
+
+    @staticmethod
+    def _lock_stale(holder, host, lease_s, t):
+        age = t - holder["beat"]
+        if holder["host"] == host:  # mismo equipo: manda que el proceso exista (reinicio rápido tras un corte)
+            return (not pid_alive(holder["pid"])) or age > lease_s * SAME_HOST_STALE
+        return age > lease_s        # otro equipo: solo se sabe por el latido
+
+    def lock_acquire(self, owner, pid=None, host=None, lease_s=120, now=time.time):
+        """Toma el lock de sondeo. (True, anterior) si es nuestro; (False, titular) si lo tiene otro.
+
+        Se hereda un lock caducado: de un proceso que ya no existe (mismo equipo) o sin latido
+        reciente (otro equipo)."""
+        pid = os.getpid() if pid is None else pid
+        host = host or host_key()
+        t = now()
+        holder = self.lock_holder()
+        if holder is None:
+            try:
+                with self._db() as db:
+                    db.execute("INSERT INTO tg_lock (id, owner, pid, host, beat) VALUES (1, ?, ?, ?, ?)",
+                               (owner, pid, host, t))
+            except sqlite3.IntegrityError:  # otro proceso llegó antes
+                return False, self.lock_holder()
+            return True, None
+        if holder["owner"] == owner:
+            with self._db() as db:
+                db.execute("UPDATE tg_lock SET pid = ?, host = ?, beat = ? WHERE owner = ?",
+                           (pid, host, t, owner))
+            return True, None
+        if not self._lock_stale(holder, host, lease_s, t):
+            return False, holder
+        with self._db() as db:  # relevo atómico: solo gana si nadie lo ha tocado entre medias
+            cur = db.execute("UPDATE tg_lock SET owner = ?, pid = ?, host = ?, beat = ? "
+                             "WHERE owner = ? AND beat = ?", (owner, pid, host, t, holder["owner"], holder["beat"]))
+            won = cur.rowcount == 1
+        return (True, holder) if won else (False, self.lock_holder())
+
+    def lock_refresh(self, owner, now=time.time):
+        """Latido. False si el lock ya no es nuestro."""
+        with self._db() as db:
+            return db.execute("UPDATE tg_lock SET beat = ? WHERE owner = ?", (now(), owner)).rowcount == 1
+
+    def lock_release(self, owner):
+        with self._db() as db:
+            db.execute("DELETE FROM tg_lock WHERE owner = ?", (owner,))
 
     def outbox_add(self, method, payload):
         with self._db() as db:
@@ -298,10 +400,13 @@ def _chat_of(update):
 
 
 class Poller:
-    def __init__(self, api, inbox, chat_id, reader, long_poll_s=25, log=None):
+    def __init__(self, api, inbox, chat_id, reader, long_poll_s=25, log=None, lock_lease_s=120):
         self.api, self.inbox, self.chat_id, self.reader = api, inbox, str(chat_id), reader
         self.long_poll_s = long_poll_s
         self.log = log or _stderr_log
+        self.lock_lease_s = lock_lease_s
+        self.owner = f"{os.getpid()}-{uuid.uuid4().hex[:8]}"
+        self.holder = None  # quién tiene el lock si `start` lo encontró ocupado
         self._stop, self._thread, self._failed = threading.Event(), None, False
 
     # --- una vuelta ---
@@ -396,14 +501,25 @@ class Poller:
         return self._thread is not None and self._thread.is_alive()
 
     def start(self):
+        """Arranca el hilo si nadie más sondea (lock en SQLite). Devuelve False si lo tiene otro proceso."""
         if self.running():
-            return
+            return True
+        ok, holder = self.inbox.lock_acquire(self.owner, lease_s=self.lock_lease_s)
+        if not ok:
+            self.holder = holder
+            pid = (holder or {}).get("pid", "?")
+            self.log(f"otro proceso (pid {pid}) ya está sondeando Telegram: este no sondeará")
+            return False
         self._stop.clear()
         self._thread = threading.Thread(target=self._run, name="telegram-poller", daemon=True)
         self._thread.start()
+        return True
 
     def _run(self):
         while not self._stop.is_set():
+            if not self.inbox.lock_refresh(self.owner):
+                self.log("el lock de sondeo lo tiene ahora otro proceso: este deja de sondear")
+                return
             try:
                 self.poll_once()
             except Exception as e:  # nada debe matar el hilo
@@ -418,6 +534,7 @@ class Poller:
         if t is not None and t.is_alive() and t is not threading.current_thread():
             t.join(timeout=self.long_poll_s + self.api.timeout_s + 5)
         self._thread = None
+        self.inbox.lock_release(self.owner)
 
 
 # ---------- TelegramChannel ----------
@@ -446,7 +563,7 @@ class TelegramChannel(Channel):
         api = Api(env["TELEGRAM_BOT_TOKEN"], base=tcfg.get("api_base", DEFAULT_BASE), sleep=sleep, log=log)
         inbox = Inbox(db_path)
         poller = Poller(api, inbox, env["TELEGRAM_CHAT_ID"], reader, long_poll_s=tcfg.get("long_poll_s", 25),
-                        log=log)
+                        log=log, lock_lease_s=tcfg.get("lock_lease_s", 120))
         return cls(api, inbox, env["TELEGRAM_CHAT_ID"], poller=poller,
                    poll_interval_s=tcfg.get("poll_interval_s", 5), sleep=sleep)
 
@@ -454,8 +571,15 @@ class TelegramChannel(Channel):
         self.ctl = ctl
 
     def start(self):
-        if self.poller:
-            self.poller.start()
+        """Arranca el sondeo. Si otro proceso ya sondea, avisa (log y Telegram) y devuelve False."""
+        if not self.poller or self.poller.start():
+            return True
+        pid = (self.poller.holder or {}).get("pid", "?")
+        msg = (f"Otro proceso (pid {pid}) ya está sondeando Telegram: este no recibirá órdenes ni "
+               "respuestas. Para el otro o espera a que termine.")
+        self.api.log(msg)
+        self.notify(msg)
+        return False
 
     def close(self):
         if self.poller:
@@ -491,7 +615,16 @@ class TelegramChannel(Channel):
     def _apply_commands(self):
         """Aplica las órdenes en cola (una sola vez cada una). Devuelve los nombres aplicados."""
         applied = []
-        for row in self.inbox.pending(kinds=("command",)):
+        for row in self.inbox.pending(kinds=("command", "callback")):
+            if row["kind"] == "callback":
+                payload = json.loads(row["payload"])
+                m = SKIP_CB.match(payload.get("data", ""))
+                if not m:
+                    continue  # respuesta a una pregunta: la recoge _wait
+                self.inbox.handle(row["id"])
+                if self._skip_answer(int(m.group(1)), m.group(2) == "YES", payload.get("message_id")):
+                    applied.append("skip")
+                continue
             self.inbox.handle(row["id"])
             cmd = json.loads(row["payload"])
             name, args = cmd["name"], cmd["args"]
@@ -508,7 +641,11 @@ class TelegramChannel(Channel):
                     if not STEP_RE.match(args):
                         self._reply("Uso: /skip F3-6")
                         continue
-                    self._reply(self.ctl.skip(args))
+                    if self.ctl.step_status(args) in (None, "done", "skipped"):
+                        self._reply(self.ctl.skip(args))  # no hay nada que confirmar: solo explica
+                        continue
+                    self._ask_skip(args)
+                    continue
                 elif name == "retry":
                     if args and not STEP_RE.match(args):
                         self._reply("Uso: /retry [F3-6]")
@@ -520,11 +657,46 @@ class TelegramChannel(Channel):
             applied.append(name)
         return applied
 
+    def _ask_skip(self, step_id):
+        """Pide confirmación con botones antes de saltar un paso y lista lo que depende de él."""
+        deps = getattr(self.ctl, "dependents", lambda s: [])(step_id)
+        qid = self.inbox.next_qid()
+        self.inbox.skip_add(qid, step_id)
+        tail = (f"Dependen de él ({len(deps)}): {', '.join(deps)}.\nSe ejecutarán sin ese trabajo."
+                if deps else "Ningún paso depende de él.")
+        text = (f"¿Saltar {step_id}? Se marcará como saltado (no hecho) y el PR de la fase lo listará.\n{tail}")
+        markup = {"inline_keyboard": [[{"text": "Saltar", "callback_data": f"s{qid}:YES"}],
+                                      [{"text": "Cancelar", "callback_data": f"s{qid}:NO"}]]}
+        self._enqueue(text, markup)
+        self.flush()
+
+    def _skip_answer(self, qid, yes, message_id):
+        """Respuesta a la confirmación de /skip. True si se saltó el paso."""
+        step_id = self.inbox.skip_pop(qid)
+        self._clear_buttons(message_id)
+        if step_id is None:
+            self._reply("Esa confirmación ya no está activa.")
+            return False
+        if not yes:
+            self._reply(f"Cancelado: {step_id} no se salta.")
+            return False
+        if self.ctl is None:
+            self._reply("Orden recibida, pero no hay un bucle en marcha (sin bucle).")
+            return False
+        try:
+            self._reply(self.ctl.skip(step_id))
+        except Exception as e:
+            self._reply(f"No pude aplicar /skip: {type(e).__name__}: {e}")
+            return False
+        return True
+
     def _discard_strays(self):
         """Respuestas que nadie espera: se descartan, y al texto suelto se le avisa."""
         if self._asking:
             return
         for row in self.inbox.pending(kinds=("callback", "text")):
+            if row["kind"] == "callback" and SKIP_CB.match(json.loads(row["payload"]).get("data", "")):
+                continue  # confirmación de /skip: la aplica _apply_commands
             self.inbox.handle(row["id"])
             if row["kind"] == "text":
                 self._reply("No hay ninguna pregunta pendiente.")
@@ -567,6 +739,8 @@ class TelegramChannel(Channel):
                     return None
                 for row in self.inbox.pending(after_id=since, kinds=("callback", "text")):
                     payload = json.loads(row["payload"])
+                    if row["kind"] == "callback" and SKIP_CB.match(payload.get("data", "")):
+                        continue  # confirmación de /skip: no es la respuesta a esta pregunta
                     self.inbox.handle(row["id"])
                     if row["kind"] == "callback":
                         m = re.match(rf"^q{qid}:(.+)$", payload.get("data", ""))
@@ -625,7 +799,7 @@ class TelegramChannel(Channel):
             [("DONE", "Hecho")], qid)
 
         def is_done():
-            return self.ctl is not None and self.ctl.step_status(step_id) == "done"
+            return self.ctl is not None and self.ctl.step_status(step_id) in ("done", "skipped")
         if is_done():
             return True
         result = self._wait(qid, since,

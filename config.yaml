@@ -1,8 +1,8 @@
 # Rutas, modelos, presupuestos e intervalo de Telegram.
 # Para usar otro nombre de carpeta (p. ej. mas-prog-magic) cambia solo `paths.root`.
 paths:
-  root: C:\Proyectos\MAS-prog-m
-  target: C:\Proyectos\magic
+  root: /mnt/c/Proyectos/MAS-prog-m
+  target: /mnt/c/Proyectos/magic
   db: runs/state.db
   env: .env                 # TELEGRAM_BOT_TOKEN y TELEGRAM_CHAT_ID (no se versiona; puede ser una ruta fuera del repo)
   runs: runs                # runs/<paso>/ (plan.md, review.json...) y runs/pause.flag
@@ -19,10 +19,11 @@ budgets:
   phase_usd: 50.0
   max_turns: 40
   max_attempts: 3
-channel: console            # console | telegram
+channel: telegram            # console | telegram
 telegram:
   poll_interval_s: 5        # cada cuánto mira el bucle tu respuesta mientras espera
   long_poll_s: 25           # espera de getUpdates en el hilo de sondeo
+  lock_lease_s: 120         # un solo proceso sondea; el lock de otra máquina caduca sin latido en esto
   api_base: https://api.telegram.org
 runner:
   claude: claude            # ejecutable (o ruta) de Claude Code

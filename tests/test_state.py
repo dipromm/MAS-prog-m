@@ -112,3 +112,9 @@ def test_old_database_is_migrated(tmp_path):
     with State(tmp_path / "old.db") as s:
         got = s.get("F1-1")
         assert (got.status, got.attempts, got.cost, got.stage, got.fixes) == ("running", 2, 0.5, "", 0)
+
+
+def test_skipped_is_a_valid_status(st):
+    st.add("F1-1")
+    st.set_status("F1-1", "skipped")
+    assert st.get("F1-1").status == "skipped"

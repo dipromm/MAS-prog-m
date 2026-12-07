@@ -1,0 +1,46 @@
+"""El config.yaml real tiene todas las claves que el código espera (p. ej. nada quedó dentro de un comentario)."""
+import pytest
+import yaml
+
+from mas.cli import ROOT
+
+EXPECTED = {
+    "paths": ["root", "target", "db", "env", "runs", "ledger", "plugin", "protected"],
+    "models": ["planner", "reviewer", "implementer", "summarizer"],
+    "budgets": ["step_usd", "phase_usd", "max_turns", "max_attempts"],
+    "telegram": ["poll_interval_s", "long_poll_s", "lock_lease_s", "api_base"],
+    "runner": ["claude", "timeout_s", "limit_margin_s", "limit_fallback_s", "max_limit_waits"],
+    "tools": ["planner", "implementer", "reviewer", "summarizer"],
+    "loop": ["max_fixes", "max_ci_failures", "merge_poll_s"],
+    "git": ["remote", "main"],
+    "ci": ["enabled", "poll_s", "appear_timeout_s"],
+    "gates": ["timeout_s"],
+}
+
+
+@pytest.fixture(scope="module")
+def cfg():
+    return yaml.safe_load((ROOT / "config.yaml").read_text(encoding="utf-8"))
+
+
+def test_channel_is_a_known_one(cfg):
+    assert cfg["channel"] in ("console", "telegram")
+
+
+@pytest.mark.parametrize("section", EXPECTED)
+def test_section_has_every_expected_key(cfg, section):
+    assert isinstance(cfg.get(section), dict), f"falta la sección {section}"
+    missing = [k for k in EXPECTED[section] if k not in cfg[section]]
+    assert not missing, f"faltan en {section}: {missing}"
+
+
+def test_no_unexpected_sections(cfg):
+    assert set(cfg) == set(EXPECTED) | {"channel"}
+
+
+def test_values_have_the_right_type(cfg):
+    assert cfg["telegram"]["api_base"].startswith("https://")
+    for k in ("poll_interval_s", "long_poll_s", "lock_lease_s"):
+        assert isinstance(cfg["telegram"][k], int) and cfg["telegram"][k] > 0
+    assert isinstance(cfg["ci"]["enabled"], bool)
+    assert all(isinstance(v, list) and v for v in cfg["tools"].values())
