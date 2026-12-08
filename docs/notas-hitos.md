@@ -75,6 +75,12 @@ Observaciones:
 - **`gh` en WSL2** no tiene el permiso `workflow`: hace falta para F2-3, F3-11 y F10-4 (`gh auth refresh -h github.com -s workflow`).
 
 
+## M10 · Seguridad
+
+- **Error real de saldo agotado** (F1-3, 2026-12-07 20:52, sesión `f484d631`): texto `Credit balance is too low`, `error: billing_error`, HTTP 400, `isApiErrorMessage: true` (leído del transcript de claude en WSL2). Coincide con el primer patrón de `credit.exhausted_patterns`: no se cambia `config.yaml`. El cambio a la suscripción funcionó (ledger: `credit_exhausted` y la siguiente sesión `ok`). El aviso real de límite de uso sigue sin verse.
+- **Puertas** (`mas/security.py`, `gates.security`): secretos antes de cada commit (bloquea, sin mostrar el secreto), ignorados nuevos respecto a antes de la primera implementación, y dependencias comparadas con `origin/main`. Si falta o falla una herramienta activada, el paso se bloquea.
+
+
 ## CI por paso y commit exacto (2026-12-07)
 
 - **`ci.per_step`** (por defecto `false`): con `false` el piloto publica cada paso (copia de seguridad) pero solo espera la CI en el PR de fase; con `true`, la espera también en cada paso. `ci.enabled: false` sigue desactivando toda espera (y no publica los pasos).
