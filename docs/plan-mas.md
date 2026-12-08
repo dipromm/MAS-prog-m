@@ -82,7 +82,7 @@ Cada paso del timeline lleva una clase en `plan/policy.yaml`, y la clase decide 
 | Clase | Qué hace el piloto | Pasos (propuesta inicial) |
 | --- | --- | --- |
 | `auto` | Lo hace entero y solo te avisa al terminar la fase | La mayoría de F1, F2, F3, F4, F7 y F9 |
-| `critical` | Te enseña el plan y espera tu OK antes de implementar | F2-2 (workspace y bindings), F3-3 (estado y determinismo), F3-14 (borrar v1), F7-5 (OWL generado), F8-1 (orquestador) |
+| `critical` | Te enseña el plan y espera tu OK antes de implementar | F2-0 (ajustes de F1), F2-2 (workspace y bindings), F3-3 (estado y determinismo), F3-14 (borrar v1), F7-5 (OWL generado), F8-1 (orquestador) |
 | `training` | Prepara el entreno y lo comprueba con `--help` y una ejecución de 1 minuto. Te pide OK para lanzarlo y vigila las métricas | F4-7, F5-3 a F5-7, F6-4, F9-3 |
 | `manual` | Se salta el paso, te manda la ficha y espera a que lo marques hecho | F1-0, F5-1, F5-2 (otras máquinas), F10-4 (licencia y publicar) |
 

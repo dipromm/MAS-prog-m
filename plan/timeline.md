@@ -4,7 +4,7 @@ Dec 4, 2026 · @Mario Merino Martin
 
 ## Cómo usar este documento
 
-Son 64 pasos nuevos en 10 fases, más la F0, que ya está hecha. Este timeline sustituye al de 55 pasos a partir del 4/12. Desde F1-0, los pasos los ejecuta el piloto automático (tools/autopilot): Opus planifica y revisa, Sonnet implementa, y tú solo intervienes en preguntas ambiguas, pasos críticos, entrenos y al cerrar cada fase. Cada paso sigue escrito para que puedas pedirme su prompt a mano si hace falta. Si un paso se queda corto o algo falla, me lo dices y ajustamos el plan.
+Son 65 pasos nuevos en 10 fases, más la F0, que ya está hecha. Este timeline sustituye al de 55 pasos a partir del 4/12. Desde F1-0, los pasos los ejecuta el piloto automático (tools/autopilot): Opus planifica y revisa, Sonnet implementa, y tú solo intervienes en preguntas ambiguas, pasos críticos, entrenos y al cerrar cada fase. Cada paso sigue escrito para que puedas pedirme su prompt a mano si hace falta. Si un paso se queda corto o algo falla, me lo dices y ajustamos el plan.
 
 **Formato de cada paso**
 
@@ -184,6 +184,40 @@ Define qué tiene que hacer el motor antes de escribir una línea de Rust: event
 ## F2 · Base de Rust
 
 Pone el suelo del motor: un workspace que compila en Windows y Linux, y el esquema de carta v2 escrito como tipos de Rust. Criterio de fase: los seis ejemplos del esquema v2 validan y son canónicos desde Python y desde la línea de comandos.
+
+### F2-0 · Ajustes de F1
+
+**Objetivo.** Corregir antes de F3 lo que dejó F1.
+
+**Contexto.** Revisión de F1: tres fallos de diseño de los que dependerá el motor de F3 y varios issues `low` del revisor.
+
+**Qué hacer.**
+
+- `ZoneChange` crea un id nuevo para el objeto (regla 400.7): campo en `spec/events.yaml`. `reglas/` está congelado: no se cambia su comportamiento.
+- `DamageDealt.target` distingue jugador y permanente sin ambigüedad.
+- El escalado de F1-5 usa una semilla distinta por hilo (base + índice), documentado en `spec/benchmark.md`.
+- Estos issues `low`, solo los que sigan abiertos y cuesten poco:
+  1. `test_mtg_rules_skill.py`: la consulta de 103.8 no comprueba código de salida ni contenido.
+  2. `.claude/settings.json`: `cat .env` por Bash sigue permitido.
+  3. Skill `mtg-rules`: en Linux puede no existir `python` (usar `python3`).
+  4. `events.yaml`: la salida del combate en la limpieza no está documentada.
+  5. `events.yaml`: `AttackerDeclared` y `BlockerDeclared` cubren solo `Adaptador._dispatch`.
+  6. `scenario.schema.json`: documentar `start` y `description`.
+  7. `validate_scenarios.py`: no valida el tipo de los campos de evento.
+  8. `validate_scenarios.py`: no cruza con `players` los jugadores citados en acciones y eventos.
+  9. `test_reglas_citadas_existen` es `slow` y la CI no lo ejecuta.
+  10. El escenario de vigilance usa modo `exact` con un solo evento.
+  11. `invariants.md`, invariante 5: `events.yaml` es el vocabulario, no el registro.
+  12. `test_bench_v1.py` usa `__import__("os")`.
+- Escribe `pr.md` en el directorio de trabajo del paso: issues `low` cerrados y dejados (con el motivo). MAS lo copia al PR de la fase.
+
+**Ficheros.** `spec/`, `scripts/`, `scenarios/`, `tests/`, `.claude/`.
+
+**Hecho cuando.** Hay tests nuevos en verde para los tres primeros puntos, y el PR lleva la lista de issues low cerrados y la de los que se dejan.
+
+**Depende de.** F1.
+
+- [ ] Terminado
 
 ### F2-2 · Workspace de cargo y bindings
 

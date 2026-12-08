@@ -81,6 +81,13 @@ Observaciones:
 - **Puertas** (`mas/security.py`, `gates.security`): secretos antes de cada commit (bloquea, sin mostrar el secreto), ignorados nuevos respecto a antes de la primera implementación, y dependencias comparadas con `origin/main`. Si falta o falla una herramienta activada, el paso se bloquea.
 
 
+## M10b
+
+- La puerta de dependencias solo corre si el paso cambia `Cargo.toml`, `Cargo.lock`, `pyproject.toml` o `requirements*.txt` respecto a su rama de fase. Los avisos de vulnerabilidades ya presentes en main solo salen en esos pasos.
+- `runs/<paso>/pr.md`, si existe, se copia al cuerpo del PR de la fase.
+- F2-0 «Ajustes de F1» añadido (critical). La ficha lleva los issues `low` escritos porque las sesiones trabajan en `magic` y no leen `runs/` de MAS.
+
+
 ## CI por paso y commit exacto (2026-12-07)
 
 - **`ci.per_step`** (por defecto `false`): con `false` el piloto publica cada paso (copia de seguridad) pero solo espera la CI en el PR de fase; con `true`, la espera también en cada paso. `ci.enabled: false` sigue desactivando toda espera (y no publica los pasos).
