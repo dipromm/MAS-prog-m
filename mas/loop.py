@@ -19,7 +19,7 @@ import re
 from datetime import datetime
 from pathlib import Path
 
-from mas import gates, policy, questions, timeline
+from mas import gates, policy, questions, security, timeline
 from mas.gitops import GitOpsError, phase_branch, step_branch
 from mas.runner import BudgetExceeded, RunnerError, RunnerTimeout
 
@@ -119,6 +119,7 @@ class Loop:
         self.ci_enabled = cfg.get("ci", {}).get("enabled", True)
         self.ci_per_step = cfg.get("ci", {}).get("per_step", False)  # False: la CI solo se espera en el PR de fase
         self.gate_timeout = cfg.get("gates", {}).get("timeout_s", gates.TIMEOUT_S)
+        self.security = security.settings(cfg)
         self.pause_flag = self.runs / "pause.flag"
 
     # ---------- utilidades ----------
@@ -461,6 +462,9 @@ class Loop:
         if (d / "questions.md").is_file():
             self._ask(step, "implementador")
             return "implement"
+        before = d / "ignored_before.txt"  # base de la puerta de ignorados: antes de la primera implementación
+        if self.security["ignored_files"] and not before.is_file():
+            before.write_text("\n".join(sorted(security.ignored_files(self.target))), encoding="utf-8")
         card = build_card(step, d, self._extra(
             step, ("answer.md", "Respuestas del usuario"),
             ("question_errors.md", "Tu pregunta anterior no es válida"),
@@ -479,11 +483,18 @@ class Loop:
         t = self.gate_timeout
         results = [gates.check_diff(self.target, phase_branch(step.phase), timeout=min(t, 120),
                                     allow=self.allow.get(step.id, ()))]
-        if results[0].ok:
+        before = d / "ignored_before.txt"
+        if results[0].ok and self.security["ignored_files"] and before.is_file():
+            results.append(security.ignored_gate(self.target, before.read_text(encoding="utf-8").splitlines(),
+                                                 allow=self.security["ignored_allow"]))
+        if results[-1].ok:
             results.append(gates.check(self.target, timeout=t))
         if results[-1].ok:
             results.append(gates.run_done(self.target, step.hecho_cuando,
                                           plan=_read(d / "plan.md"), timeout=t))
+        if results[-1].ok and (self.security["cargo_audit"] or self.security["pip_audit"]):
+            results.append(security.audit_gate(self.target, self.ops.base_ref(), self.security, timeout=t))
+            self._warn_audit(step, results[-1].warnings)
         summary = "\n".join(f"{g.name}: {'ok' if g.ok else 'FALLA'}{' (omitida)' if g.skipped else ''}"
                             for g in results)
         (d / "gates.txt").write_text(summary + "\n", encoding="utf-8", newline="\n")
@@ -493,11 +504,32 @@ class Loop:
         if bad.fault == "planner":
             (d / "plan.md").unlink(missing_ok=True)
             return self._fail(step, "plan", f"la comprobación del plan falló: {bad.output}", "plan_feedback.md")
-        text = bad.output if bad.name == "diff" else self._summarize(step, bad.output)
+        if bad.fault == "tool":
+            self._block(step, f"la puerta {bad.name} no pudo ejecutarse: {bad.output}")
+        text = bad.output if bad.name in ("diff", "ignorados", "dependencias") else self._summarize(step, bad.output)
         return self._fail(step, "implement", f"Falla la puerta {bad.name}:\n{text}")
+
+    def _warn_audit(self, step, warnings):
+        """Avisa de las vulnerabilidades que ya están en main, solo cuando la lista cambia."""
+        text = "; ".join(warnings)
+        if not text or self.state.get_setting("audit_warned", "") == text:
+            return
+        self.state.set_setting("audit_warned", text)
+        self._note(step, f"aviso de dependencias (ya en main): {text}")
+        self.channel.notify(f"{step.id}: vulnerabilidades que ya están en main (no bloquean): {text[:1500]}")
 
     def _stage_commit(self, step):
         self._record_decisions(step)
+        if self.security["gitleaks"]:
+            gate = security.secret_gate(self.target, timeout=self.gate_timeout)
+            if not gate.ok:
+                if gate.fault != "tool":  # /retry vuelve al implementador para que lo quite
+                    self.state.set_stage(step.id, "implement")
+                    (self.runs_dir(step) / "feedback.md").write_text(
+                        "gitleaks encontró secretos; quítalos del código (no los copies a ningún sitio):\n"
+                        + gate.output + "\n", encoding="utf-8", newline="\n")
+                self._block(step, "posible secreto en los cambios, no se ha hecho commit:\n" + gate.output
+                            if gate.fault != "tool" else gate.output)
         s = self.state.get(step.id)
         if s.fixes or s.ci_fails:
             msg = f"fix: {step.id} correcciones tras revisión o CI"

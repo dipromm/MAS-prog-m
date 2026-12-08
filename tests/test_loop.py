@@ -177,7 +177,7 @@ def world(tmp_path, monkeypatch, request):
         "runner": {"timeout_s": 60, "max_limit_waits": 1},
         "loop": {"max_fixes": 2, "max_ci_failures": 3, "merge_poll_s": 1},
         "ci": {"enabled": True, "per_step": True},
-        "gates": {"timeout_s": 120},
+        "gates": {"timeout_s": 120, "security": {"gitleaks": False, "cargo_audit": False, "pip_audit": False, "ignored_files": False}},
     }
     w = SimpleNamespace(tmp=tmp_path, target=target, remote=remote, root=root, cfg=cfg,
                         gh=FakeGh(), channel=ScriptChannel(), sleeps=[], classes={})
@@ -1220,3 +1220,45 @@ def test_phase_workflow_error_is_explained_not_reported_as_failing_tests(world):
     assert world.loop().run() == "blocked"
     note = next(n for n in world.channel.notes if "CI de la fase F1" in n)
     assert "workflow" in note.lower() and "no son los tests" in note.lower()
+
+
+# ---------- puertas de seguridad ----------
+
+def secure(w, **on):
+    w.cfg["gates"]["security"] = {"gitleaks": False, "cargo_audit": False, "pip_audit": False,
+                                  "ignored_files": False, **on}
+
+
+def test_secret_blocks_the_step_before_committing(world, monkeypatch):
+    secure(world, gitleaks=True)
+    monkeypatch.setattr("mas.loop.security.secret_gate",
+                        lambda *a, **k: Gate("secretos", False, "- mod.py:1 (github-pat)"))
+    world.scenario()
+    loop = world.loop()
+    assert loop.run_step("F1-1") == "blocked"
+    assert any("mod.py:1" in n for n in world.channel.notes)
+    assert "F1-1" not in git(world.target, "log", "--all", "--format=%s")
+    assert world.state.get("F1-1").stage == "implement"  # /retry deja que el implementador lo quite
+    assert "mod.py:1" in (world.root / "runs" / "F1-1" / "feedback.md").read_text(encoding="utf-8")
+
+
+def test_new_ignored_file_fails_the_gate(world):
+    secure(world, ignored_files=True)
+    (world.target / ".gitignore").write_text("*.json\n", encoding="utf-8")
+    git(world.target, "add", "-A")
+    git(world.target, "commit", "-q", "-m", "chore: ignore")
+    git(world.target, "push", "-q", "origin", "main")
+    world.scenario(implementer=[{"actions": [write_action("spec.json", "{}")], "text": "hecho"}])
+    assert world.loop().run_step("F1-1") == "blocked"
+    log = (world.root / "runs" / "F1-1" / "log.md").read_text(encoding="utf-8")
+    assert "puerta ignorados" in log and "spec.json" in log
+
+
+def test_audit_warnings_notify_once_and_do_not_block(world, monkeypatch):
+    secure(world, pip_audit=True)
+    monkeypatch.setattr("mas.loop.security.audit_gate",
+                        lambda *a, **k: Gate("dependencias", True, warnings=("x: PYSEC-1",)))
+    world.scenario()
+    loop = world.loop()
+    assert loop.run_step("F1-1") == "done" and loop.run_step("F1-2") == "done"
+    assert sum("PYSEC-1" in n for n in world.channel.notes) == 1

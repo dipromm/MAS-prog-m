@@ -52,7 +52,8 @@ class Gate:
     ok: bool
     output: str = ""
     skipped: bool = False
-    fault: str = ""  # "planner" si el fallo es del plan.md y no del código
+    fault: str = ""  # "planner": falla plan.md; "tool": falta o falla una herramienta (no es del código)
+    warnings: tuple = ()  # avisos que no bloquean
 
 
 def trim(text, max_lines=MAX_LINES):
@@ -200,8 +201,22 @@ def _finish(gate):
 
 
 def main_check(argv=None, cwd=None):
-    """bin/mas-check: formato, lint y tests rápidos; solo imprime el fallo."""
-    return _finish(check(cwd or os.getcwd()))
+    """bin/mas-check: herramientas de seguridad, formato, lint y tests rápidos; solo imprime el fallo."""
+    cwd = cwd or os.getcwd()
+    missing = _missing_security(cwd)
+    if missing:
+        return _finish(Gate("mas-check", False, missing))
+    return _finish(check(cwd))
+
+
+def _missing_security(cwd):
+    """Herramientas de seguridad que faltan según `gates.security` (MAS_CONFIG o config.yaml de MAS)."""
+    import yaml
+
+    from mas import security  # aquí: security importa este módulo
+    path = Path(os.environ.get("MAS_CONFIG") or ROOT / "config.yaml")
+    cfg = yaml.safe_load(path.read_text(encoding="utf-8")) if path.is_file() else {}
+    return security.missing_message(cwd, security.settings(cfg or {}))
 
 
 def main_test(argv=None, cwd=None):

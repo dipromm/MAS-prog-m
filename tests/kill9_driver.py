@@ -47,7 +47,7 @@ def main(work):
         "budgets": {"step_usd": 5.0, "phase_usd": 50.0, "max_turns": 40, "max_attempts": 3},
         "runner": {"timeout_s": 300, "max_limit_waits": 1},
         "loop": {"max_fixes": 2, "max_ci_failures": 3, "merge_poll_s": 1},
-        "ci": {"enabled": True}, "gates": {"timeout_s": 120},
+        "ci": {"enabled": True}, "gates": {"timeout_s": 120, "security": {"gitleaks": False, "cargo_audit": False, "pip_audit": False, "ignored_files": False}},
     }
     gh = FakeGh()
     gh.states = ["OPEN", "MERGED"]

@@ -16,7 +16,7 @@ EXPECTED = {
     "summary": ["at"],
     "git": ["remote", "main"],
     "ci": ["enabled", "per_step", "poll_s", "appear_timeout_s"],
-    "gates": ["timeout_s"],
+    "gates": ["timeout_s", "security"],
     "credit": ["exhausted_patterns"],
 }
 
@@ -50,6 +50,10 @@ def test_values_have_the_right_type(cfg):
     assert isinstance(cfg["credit"]["exhausted_patterns"], list) and cfg["credit"]["exhausted_patterns"]
     assert isinstance(cfg["ci"]["enabled"], bool)
     assert all(isinstance(v, list) and v for v in cfg["tools"].values())
+
+
+def test_security_has_one_switch_per_tool(cfg):
+    assert {"gitleaks", "cargo_audit", "pip_audit", "ignored_files"} <= set(cfg["gates"]["security"])
 
 
 def test_ensayo_config_has_the_same_keys_and_is_isolated_from_the_real_one(cfg):

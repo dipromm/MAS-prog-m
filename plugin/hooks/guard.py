@@ -6,6 +6,7 @@ Bloquear = exit 2 con el motivo en stderr.
 """
 import json
 import re
+from fnmatch import fnmatch
 import shlex
 import sys
 
@@ -16,6 +17,9 @@ GIT_OPTS_WITH_VALUE = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "-
 ENV_OK = re.compile(r"^\.env\.(example|sample|template|dist)$")
 SPLIT = re.compile(r"&&|\|\||[;|&\n]")
 SUBST = re.compile(r"\$\(([^()]*)\)|`([^`]*)`")
+# Un token puede llevar la ruta pegada: <.env, --env-file=.env, @.env, HEAD:.env, open('.env'), -f.env
+GLUE = re.compile(r"""[<>=@:(){}\[\],'"]""")
+SHORT_OPT = re.compile(r"^-[A-Za-z](?=\.env)")
 
 
 def _tokens(segment):
@@ -51,9 +55,13 @@ def _git_reason(args):
 
 
 def _env_reason(tokens):
-    for t in tokens[1:]:
-        if _basename(t).startswith(".env") and not ENV_OK.match(_basename(t)):
-            return "leer .env está prohibido"
+    for t in tokens:
+        for part in GLUE.split(t):
+            name = _basename(SHORT_OPT.sub("", part))
+            glob = any(c in name for c in "*?") and (name.startswith(".e") or name.endswith(".env")) \
+                and fnmatch(".env", name)
+            if glob or name.startswith(".env") and not ENV_OK.match(name):
+                return "leer .env está prohibido"
     return None
 
 
