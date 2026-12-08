@@ -108,6 +108,14 @@ def _manifests(paths):
     return cargo, python
 
 
+def deps_changed(repo, base, run=gates.run_cmd):
+    """¿El paso toca ficheros de dependencias respecto a `base` (su rama de fase)?
+    Los ficheros nuevos cuentan porque la puerta del diff ya hizo `git add -N`."""
+    out = _git(repo, run, "diff", "--name-only", "--no-renames", base)
+    cargo, python = _manifests(out.splitlines())
+    return bool(cargo or python) or any(PurePosixPath(p).name == "Cargo.toml" for p in out.splitlines())
+
+
 def _tree(repo, run):
     out = _git(repo, run, "ls-files", "--cached", "--others", "--exclude-standard")
     return [p for p in out.splitlines() if (Path(repo) / p).is_file()]

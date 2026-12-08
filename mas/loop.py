@@ -493,8 +493,11 @@ class Loop:
             results.append(gates.run_done(self.target, step.hecho_cuando,
                                           plan=_read(d / "plan.md"), timeout=t))
         if results[-1].ok and (self.security["cargo_audit"] or self.security["pip_audit"]):
-            results.append(security.audit_gate(self.target, self.ops.base_ref(), self.security, timeout=t))
-            self._warn_audit(step, results[-1].warnings)
+            if security.deps_changed(self.target, phase_branch(step.phase)):
+                results.append(security.audit_gate(self.target, self.ops.base_ref(), self.security, timeout=t))
+                self._warn_audit(step, results[-1].warnings)
+            else:
+                self._note(step, "dependencias: se salta (el paso no cambia ficheros de dependencias)")
         summary = "\n".join(f"{g.name}: {'ok' if g.ok else 'FALLA'}{' (omitida)' if g.skipped else ''}"
                             for g in results)
         (d / "gates.txt").write_text(summary + "\n", encoding="utf-8", newline="\n")
@@ -716,6 +719,10 @@ class Loop:
         body = f"Pasos hechos por el piloto:\n\n{lines(done)}\n"
         if skipped:
             body += f"\nPasos saltados (sin hacer, por orden tuya):\n\n{lines(skipped)}\n"
+        for s in done:  # runs/<paso>/pr.md: lo que un paso quiere dejar dicho en el PR
+            notes = _read(self.runs_dir(s) / "pr.md").strip()
+            if notes:
+                body += f"\n## {s.id}\n\n{notes}\n"
         return body
 
     def _finish_phase(self, phase, steps):

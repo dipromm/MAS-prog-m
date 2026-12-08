@@ -1258,7 +1258,28 @@ def test_audit_warnings_notify_once_and_do_not_block(world, monkeypatch):
     secure(world, pip_audit=True)
     monkeypatch.setattr("mas.loop.security.audit_gate",
                         lambda *a, **k: Gate("dependencias", True, warnings=("x: PYSEC-1",)))
-    world.scenario()
+    world.scenario(implementer=[
+        {"actions": [write_action("requirements-{step}.txt", "x\n")], "text": "hecho"}])
     loop = world.loop()
     assert loop.run_step("F1-1") == "done" and loop.run_step("F1-2") == "done"
     assert sum("PYSEC-1" in n for n in world.channel.notes) == 1
+
+
+def test_audit_is_skipped_when_the_step_does_not_touch_dependencies(world, monkeypatch):
+    secure(world, pip_audit=True, cargo_audit=True)
+    monkeypatch.setattr("mas.loop.security.audit_gate", lambda *a, **k: pytest.fail("no debía auditar"))
+    world.scenario()
+    assert world.loop().run_step("F1-1") == "done"
+    log = (world.root / "runs" / "F1-1" / "log.md").read_text(encoding="utf-8")
+    assert "dependencias: se salta" in log
+
+
+def test_pr_body_includes_the_notes_a_step_leaves_for_the_pr(world):
+    world.scenario()
+    loop = world.loop()
+    d = world.root / "runs" / "F1-2"
+    d.mkdir(parents=True)
+    (d / "pr.md").write_text("Issues cerrados: uno.\n", encoding="utf-8")
+    world.state.set_status("F1-2", "done")
+    body = loop._pr_body(loop.steps)
+    assert "## F1-2" in body and "Issues cerrados: uno." in body

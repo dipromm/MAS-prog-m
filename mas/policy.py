@@ -18,7 +18,7 @@ DESCRIPTIONS = {
 # Asignación inicial (docs/plan-mas.md, "Política por paso"). Todo lo demás es auto.
 DEFAULT = {
     "auto": [],
-    "critical": ["F2-2", "F3-3", "F3-14", "F7-5", "F8-1"],
+    "critical": ["F2-0", "F2-2", "F3-3", "F3-14", "F7-5", "F8-1"],
     "training": ["F4-7", "F5-3", "F5-4", "F5-5", "F5-6", "F5-7", "F6-4", "F9-3"],
     "manual": ["F1-0", "F5-1", "F5-2", "F10-4"],
 }

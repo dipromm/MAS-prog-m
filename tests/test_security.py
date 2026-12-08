@@ -185,6 +185,24 @@ def test_audit_fails_closed(repo):
     assert not g.ok and g.fault == "tool" and "sin red" in g.output
 
 
+@pytest.mark.parametrize("name,expected", [
+    ("Cargo.toml", True), ("engine/Cargo.lock", True), ("pyproject.toml", True), ("requirements-dev.txt", True),
+    ("mod.py", False), ("docs/requirements.md", False)])
+def test_deps_changed_only_for_dependency_files(repo, name, expected):
+    write(repo, name, "x\n")
+    git(repo, "add", "-N", ".")
+    assert security.deps_changed(repo, "main") is expected
+
+
+def test_deps_changed_sees_commits_of_the_step_and_deletions(repo):
+    write(repo, "requirements.txt", "a\n")
+    commit(repo)
+    git(repo, "branch", "base")
+    assert not security.deps_changed(repo, "base")
+    (repo / "requirements.txt").unlink()
+    assert security.deps_changed(repo, "base")
+
+
 # ---------- mas-check ----------
 
 def test_missing_tools_says_how_to_install_only_what_is_needed(repo):

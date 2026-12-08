@@ -147,7 +147,7 @@ def real():
 
 def test_real_counts(real):
     nuevos = [s for s in real if s.phase != "F0"]
-    assert len(nuevos) == 64
+    assert len(nuevos) == 65
     assert [s.id for s in real if s.phase == "F0"] == [
         "F0-1", "F0-2", "F0-3", "F0-4", "F0-5", "F0-6", "F0-6b", "F0-7"]
     assert all(s.done for s in real if s.phase == "F0")
@@ -176,6 +176,15 @@ def test_real_dependencies(real):
     assert all(d.startswith("F0-") for d in by["F1-1"].depende)
 
 
+def test_real_f2_0_opens_phase_f2_and_lists_the_f1_leftovers(real):
+    f2 = [s for s in real if s.phase == "F2"]
+    s = f2[0]
+    assert s.id == "F2-0" and s.title == "Ajustes de F1" and s.depende
+    for text in ("400.7", "DamageDealt.target", "base + índice", "pr.md"):
+        assert text in s.que_hacer
+    assert "issues low" in s.hecho_cuando
+
+
 def test_real_order_complete(real):
     assert len(tl.order(real)) == len(real)
 
@@ -188,7 +197,7 @@ def test_real_next_is_f1_1(real):
 
 def test_real_cards_are_small(real, tmp_path):
     tl.write_cards(real, tmp_path)
-    assert len(list(tmp_path.glob("*.md"))) == 64 + 8
+    assert len(list(tmp_path.glob("*.md"))) == 65 + 8
     sizes = [len(p.read_text(encoding="utf-8")) // 4 for p in tmp_path.glob("F[1-9]*.md")]
     assert sum(sizes) / len(sizes) < 700
     assert max(sizes) < 1300
