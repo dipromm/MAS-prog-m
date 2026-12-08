@@ -26,6 +26,7 @@ DEFAULT = {
 
 # Rutas protegidas que un paso sí puede tocar (y solo esas). Un paso con excepciones pasa a `critical`.
 DEFAULT_ALLOW = {
+    "F2-2": [".github/workflows/"],
     "F2-3": [".github/workflows/"],
     "F3-11": [".github/workflows/"],
     "F3-14": ["mazos/bloomburrow_jsonld/"],

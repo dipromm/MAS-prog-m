@@ -57,7 +57,7 @@ def test_every_id_exists_in_real_timeline(tmp_path):
 
 
 PROTECTED = ["data", "IA_OWL", "IA_JSON", "mazos/bloomburrow_jsonld", ".github"]
-EXPECTED_ALLOW = {"F2-3": [".github/workflows/"], "F3-11": [".github/workflows/"],
+EXPECTED_ALLOW = {"F2-2": [".github/workflows/"], "F2-3": [".github/workflows/"], "F3-11": [".github/workflows/"],
                   "F3-14": ["mazos/bloomburrow_jsonld/"], "F7-1": ["data/MANIFEST.json"],
                   "F7-5": ["IA_OWL/", "IA_JSON/"]}
 
@@ -118,4 +118,4 @@ def test_every_allowance_is_inside_a_protected_path_and_its_step_is_not_manual()
     allow = policy.load_allow(f, PROTECTED)  # valida que cada ruta es protegida
     policy.check_allow(policy.load(f), allow)
     assert {i: policy.effective_class(policy.load(f), allow, i) for i in allow} == {
-        "F2-3": "critical", "F3-11": "critical", "F3-14": "critical", "F7-1": "critical", "F7-5": "critical"}
+        "F2-2": "critical", "F2-3": "critical", "F3-11": "critical", "F3-14": "critical", "F7-1": "critical", "F7-5": "critical"}

@@ -84,6 +84,7 @@ Observaciones:
 ## M10b
 
 - La puerta de dependencias solo corre si el paso cambia `Cargo.toml`, `Cargo.lock`, `pyproject.toml` o `requirements*.txt` respecto a su rama de fase. Los avisos de vulnerabilidades ya presentes en main solo salen en esos pasos.
+- `allow_protected`: añadido F2-2 -> `.github/workflows/` (su plan edita `ci.yml`).
 - `runs/<paso>/pr.md`, si existe, se copia al cuerpo del PR de la fase.
 - F2-0 «Ajustes de F1» añadido (critical). La ficha lleva los issues `low` escritos porque las sesiones trabajan en `magic` y no leen `runs/` de MAS.
 
