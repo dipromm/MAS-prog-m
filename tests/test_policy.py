@@ -10,7 +10,7 @@ PLAN = Path(__file__).resolve().parent.parent / "plan" / "timeline.md"
 def test_default_assignment():
     p = policy.DEFAULT
     assert set(p) == {"auto", "critical", "training", "manual"}
-    assert p["critical"] == ["F2-0", "F2-2", "F3-3", "F3-14", "F7-5", "F8-1"]
+    assert p["critical"] == ["F2-0", "F2-2", "F3-0", "F3-3", "F3-14", "F7-5", "F8-1"]
     assert p["training"] == ["F4-7", "F5-3", "F5-4", "F5-5", "F5-6", "F5-7", "F6-4", "F9-3"]
     assert p["manual"] == ["F1-0", "F5-1", "F5-2", "F10-4"]
 

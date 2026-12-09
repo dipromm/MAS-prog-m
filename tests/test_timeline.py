@@ -147,7 +147,7 @@ def real():
 
 def test_real_counts(real):
     nuevos = [s for s in real if s.phase != "F0"]
-    assert len(nuevos) == 65
+    assert len(nuevos) == 66
     assert [s.id for s in real if s.phase == "F0"] == [
         "F0-1", "F0-2", "F0-3", "F0-4", "F0-5", "F0-6", "F0-6b", "F0-7"]
     assert all(s.done for s in real if s.phase == "F0")
@@ -171,7 +171,7 @@ def test_real_pipeline_marks(real):
 def test_real_dependencies(real):
     by = {s.id: s for s in real}
     assert by["F1-2"].depende == ["F1-1"]
-    assert by["F3-1"].depende == ["F2-5", "F1-2"]
+    assert by["F3-1"].depende == ["F2-5", "F1-2", "F3-0"]
     assert by["F8-1"].depende == ["F3-16", "F3-15"]
     assert all(d.startswith("F0-") for d in by["F1-1"].depende)
 
@@ -197,7 +197,18 @@ def test_real_next_is_f1_1(real):
 
 def test_real_cards_are_small(real, tmp_path):
     tl.write_cards(real, tmp_path)
-    assert len(list(tmp_path.glob("*.md"))) == 65 + 8
+    assert len(list(tmp_path.glob("*.md"))) == 66 + 8
     sizes = [len(p.read_text(encoding="utf-8")) // 4 for p in tmp_path.glob("F[1-9]*.md")]
     assert sum(sizes) / len(sizes) < 700
     assert max(sizes) < 1300
+
+
+def test_real_f3_0_opens_phase_f3_with_the_f2_leftovers(real):
+    f3 = [s for s in real if s.phase == "F3"]
+    s = f3[0]
+    assert s.id == "F3-0" and s.title == "Ajustes de F2" and s.depende == ["F2-5"]
+    for text in (".env", "DrawCards", "DrawCard", "unknown_block_fails", "schema_is_deterministic",
+                 "Filter.zone", "fecund_greenshell", "out[0]", "pr.md"):
+        assert text in s.que_hacer, text  # la sesión no lee runs/: los issues van en la ficha
+    assert "test" in s.hecho_cuando and "issues cerrados" in s.hecho_cuando
+    assert next(x for x in f3 if x.id == "F3-1").depende == ["F2-5", "F1-2", "F3-0"]  # F3 empieza por los ajustes

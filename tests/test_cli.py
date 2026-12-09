@@ -39,7 +39,7 @@ def test_next_marks_f0_done_and_status(tmp_path, capsys):
     capsys.readouterr()
     run(tmp_path, "status")
     out = capsys.readouterr().out
-    assert "73 pasos" in out and "done: 8" in out and "pending: 65" in out
+    assert "74 pasos" in out and "done: 8" in out and "pending: 66" in out
     assert "F0  8/8" in out and "F1  0/6" in out
 
 
@@ -65,7 +65,7 @@ def test_next_when_nothing_left(tmp_path, capsys):
 def test_sync_generates_everything(tmp_path):
     out = tmp_path / "out"
     assert run(tmp_path, *plan_args(tmp_path), "sync") == 0
-    assert len(list((out / "steps").glob("*.md"))) == 73
+    assert len(list((out / "steps").glob("*.md"))) == 74
     assert (out / "policy.yaml").exists()
     assert (out / "ref" / "plan-maximo-rendimiento").is_dir()
 

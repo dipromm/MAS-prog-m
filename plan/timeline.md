@@ -308,6 +308,34 @@ La fase central: el motor completo en Rust, para N jugadores, con las 39 cartas 
 
 Reglas propias de esta fase, tomadas de los principios de managym: una sola autoridad por regla; lo que se ofrece siempre se puede completar; en los reemplazos se separa lo que se propone de lo que pasa; y cada mecánica nueva trae un testigo mínimo que distinga el comportamiento correcto.
 
+### F3-0 · Ajustes de F2
+
+**Objetivo.** Cerrar antes del motor lo que dejó F2: la lectura de `.env` por Bash, el nombre de `DrawCards` frente al evento correspondiente y los `low` baratos de F2-4 y F2-5.
+
+**Contexto.** Revisión de F2. La sesión no lee `runs/`: los issues van escritos aquí. `.github/` es ruta protegida y este paso no la toca: quedan fuera los `low` de la CI (fijar la versión de maturin y la doble compilación de la extensión).
+
+**Qué hacer.**
+
+- `.claude/settings.json` de magic: denegar la lectura de `.env` por Bash (`cat`, `type`, `head`, `tail`, `grep`, `less`...) sin bloquear `.env.example`. Es el issue 2 de F2-0, que quedó abierto.
+- `DrawCards` (bloque del esquema) frente a `DrawCard` (evento de `spec/events.yaml`): un solo nombre por concepto, o la distinción documentada en `events.yaml` y en el tipo de Rust, con `schema/card.schema.json` regenerado. Un test ata el nombre de cada bloque con el del evento que produce.
+- Issues `low` de F2-4, solo los que sigan abiertos y cuesten poco:
+  1. `unknown_block_fails` solo comprueba `is_err`: que compruebe también que el error trae la ruta (`faces[0].abilities[0].effects[0]`) y el nombre del bloque inventado.
+  2. `decode` en `crates/engine/src/schema/mod.rs` corta por `" at line "` y por `"@@"` del mensaje: si un valor del JSON los contiene, la ruta sale mal; documentarlo o endurecerlo.
+  3. `schema_is_deterministic` solo compara dos salidas por `--stdout`: que compruebe también que esa salida es igual a `schema/card.schema.json`.
+- Issues `low` de F2-5, solo los que sigan abiertos y cuesten poco:
+  1. Documentar en `Filter.zone`, `Target.min/max` y `DealDamage.source` los valores por defecto que `canonicalize` omite (Battlefield, 1, self), para que el esquema generado los refleje.
+  2. El ejemplo `fecund_greenshell.json` perdió `zone: Battlefield` sin que conste en un commit: anotarlo en `pr.md` y confirmar contra `plan/esquema-cartas-v2.md` que Battlefield es la zona por defecto del filtro (si no, dejarlo como pregunta).
+  3. `test_validate_ok_and_error` solo mira `out[0]`: que busque una incidencia de nivel error en esa ruta, sin depender del orden.
+- Escribe `pr.md` en el directorio de trabajo del paso: lista de issues `low` cerrados y de los dejados (con el motivo). MAS lo copia al PR de la fase.
+
+**Ficheros.** `.claude/`, `spec/`, `schema/`, `crates/`, `tests/`.
+
+**Hecho cuando.** Un test comprueba que `.claude/settings.json` deniega leer `.env` por Bash y permite `.env.example`; un test o validación ata el nombre de cada bloque del esquema con el del evento; `cargo test --workspace` y `python -m pytest -q` en verde; `pr.md` trae los issues cerrados y los que se dejan.
+
+**Depende de.** F2-5.
+
+- [ ] Terminado
+
 ### F3-1 · Bibliotecas
 
 **Objetivo.** Lo que no es propio de una carta, definido una sola vez y cargado por el motor.
@@ -325,7 +353,7 @@ Reglas propias de esta fase, tomadas de los principios de managym: una sola auto
 
 **Hecho cuando.** `engine-cli registry check` carga las bibliotecas sin errores, y una palabra clave con un punto de regla inventado falla.
 
-**Depende de.** F2-5, F1-2.
+**Depende de.** F2-5, F1-2, F3-0.
 
 - [ ] Terminado
 
