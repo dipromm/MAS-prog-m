@@ -79,6 +79,17 @@ def _idle_reason(runs, ledger, pending, blocked):
     return "no hay nada que lanzar ahora (el piloto no está corriendo o espera dependencias)."
 
 
+def lifetime(st, step_id):
+    """Texto con lo acumulado desde antes de reabrir o reintentar el paso ('' si no hubo nada archivado)."""
+    if not st.history(step_id):
+        return ""
+    a, f, c = st.totals(step_id)
+    parts = [f"{a} intento{'s' if a != 1 else ''}", f"{f} ronda{'s' if f != 1 else ''}"]
+    if c:
+        parts.append(f"{c} fallo{'s' if c != 1 else ''} de CI")
+    return " Acumulado: " + " y ".join([", ".join(parts[:-1]), parts[-1]] if len(parts) > 2 else parts) + " en total."
+
+
 def status_text(st, cfg, root, now=None):
     """Fase, paso en curso, bloqueados y gasto de hoy."""
     now = now or datetime.now()
@@ -109,7 +120,7 @@ def status_text(st, cfg, root, now=None):
             elif _last_outcome(ledger, s.id) == "usage_limit":
                 why = " Esperando a que se levante el límite de uso."
             lines.append(f"Paso en curso: {s.id} ({s.status}, etapa {s.stage or '-'}, "
-                         f"intentos {s.attempts}, ${s.cost:.2f}).{why}")
+                         f"intentos {s.attempts}, ${s.cost:.2f}).{why}{lifetime(st, s.id)}")
         else:
             lines.append(f"Ningún paso en curso: {_idle_reason(runs, ledger, pending, blocked)}")
         if blocked:

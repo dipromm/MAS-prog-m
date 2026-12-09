@@ -218,3 +218,15 @@ def test_status_text_says_usage_limit(st, tmp_path):
         w.writerow({"timestamp": "2026-12-04T15:00:00", "step": "F1-1", "role": "implementer",
                     "outcome": "usage_limit", "cost_usd": "0"})
     assert "límite de uso" in report.status_text(st, CFG, tmp_path, NOW)
+
+
+def test_status_text_counts_attempts_before_reopening(st, tmp_path):
+    st.set_status("F1-2", "running")
+    st.set_stage("F1-2", "implement")
+    for _ in range(3):
+        st.add_attempt("F1-2")
+    st.add_fix("F1-2")
+    st.reset_counters("F1-2", "reabierto")  # el reabrir no borra el historial
+    st.add_attempt("F1-2")
+    text = report.status_text(st, CFG, tmp_path, NOW)
+    assert "intentos 1" in text and "4 intentos y 1 ronda en total" in text

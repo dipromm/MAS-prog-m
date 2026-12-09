@@ -128,7 +128,9 @@ def cmd_status(args):
         print(f"{phase}  {phases[phase][0]}/{phases[phase][1]}")
     for step in steps:
         if step.status not in ("pending", "done"):
-            print(f"  {step.id}  {step.status}  intentos={step.attempts}  ${step.cost:.2f}")
+            total = st.totals(step.id)
+            more = f"  (en total: intentos={total[0]}, rondas={total[1]})" if st.history(step.id) else ""
+            print(f"  {step.id}  {step.status}  intentos={step.attempts}  ${step.cost:.2f}{more}")
     return 0
 
 
@@ -148,7 +150,7 @@ def cmd_resume(args):
         for s in st.all():
             if s.status in ("blocked", "failed"):
                 st.set_status(s.id, "pending")
-                st.reset_counters(s.id)
+                st.reset_counters(s.id, "retry")
                 n += 1
     print(f"Reanudado: {n} pasos de vuelta a la cola.")
     return 0

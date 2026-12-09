@@ -174,3 +174,35 @@ def test_old_database_gets_the_new_columns_and_tables(tmp_path):
         assert st.get("F1-1").status == "done"
         st.set_status("F1-1", "pending")
         st.add_decision("F1-1", "planner", "x")
+
+
+def test_reset_counters_archives_attempts_and_rounds(st):
+    st.add("F2-4")
+    for _ in range(3):
+        st.add_attempt("F2-4")
+    st.add_fix("F2-4")
+    st.reset_counters("F2-4", "reabierto")
+    st.add_attempt("F2-4")
+    st.add_fix("F2-4")
+    st.add_fix("F2-4")
+    st.add_ci_fail("F2-4")
+    assert (st.get("F2-4").attempts, st.get("F2-4").fixes) == (1, 2)  # el contador activo sigue empezando de cero
+    h = st.history("F2-4")
+    assert [(r["attempts"], r["fixes"], r["ci_fails"], r["reason"]) for r in h] == [(3, 1, 0, "reabierto")]
+    assert st.totals("F2-4") == (4, 3, 1)  # historial + lo actual
+
+
+def test_reset_counters_without_activity_leaves_no_history(st):
+    st.add("F2-5")
+    st.reset_counters("F2-5", "reabierto")
+    assert st.history("F2-5") == [] and st.totals("F2-5") == (0, 0, 0)
+
+
+def test_history_survives_reopening_the_database(tmp_path):
+    from mas.state import State
+    with State(tmp_path / "s.db") as a:
+        a.add("F2-2")
+        a.add_attempt("F2-2")
+        a.reset_counters("F2-2", "retry")
+    with State(tmp_path / "s.db") as b:
+        assert b.totals("F2-2") == (1, 0, 0)

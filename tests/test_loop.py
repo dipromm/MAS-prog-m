@@ -685,6 +685,19 @@ def test_reviewer_card_includes_the_decisions_to_check(world):
 
 # ---------- /revisar: reabrir un paso con un comentario ----------
 
+def test_reopen_keeps_attempts_and_rounds_in_the_history(world):
+    loop = world.loop(THREE[:1])
+    assert loop.run_step("F1-1") == "done"
+    world.state.add_attempt("F1-1")
+    world.state.add_attempt("F1-1")
+    world.state.add_fix("F1-1")
+    loop.reopen("F1-1", "otra cosa")
+    s = world.state.get("F1-1")
+    assert (s.attempts, s.fixes) == (0, 0)  # lo activo vuelve a cero...
+    assert world.state.totals("F1-1") == (2, 1, 0)  # ...pero el informe conserva lo anterior
+    assert world.state.history("F1-1")[0]["reason"] == "reabierto"
+
+
 def test_reopen_sends_the_step_back_to_planning_with_the_comment(world):
     loop = world.loop(THREE[:1])
     assert loop.run_step("F1-1") == "done"  # la fase sigue abierta (no hay PR ni fusión)

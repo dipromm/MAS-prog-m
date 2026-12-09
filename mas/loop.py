@@ -338,7 +338,7 @@ class Loop:
             encoding="utf-8", newline="\n")
         self.state.set_status(step_id, "pending")
         self.state.set_stage(step_id, "plan")
-        self.state.reset_counters(step_id)
+        self.state.reset_counters(step_id, "reabierto")
         self._reopened.add(step_id)
         self._note(step, f"reabierto por el usuario: {comment}")
         self.state.add_decision(step_id, "usuario", f"Reabierto por el usuario: {comment}"[:300])
@@ -362,7 +362,7 @@ class Loop:
                 return "No hay pasos bloqueados."
         for i in ids:
             self.state.set_status(i, "pending")
-            self.state.reset_counters(i)
+            self.state.reset_counters(i, "retry")
         plural = "s" if len(ids) != 1 else ""
         return f"{len(ids)} paso{plural} reencolado{plural}: " + ", ".join(ids) + "."
 
@@ -616,7 +616,7 @@ class Loop:
             detalles="\n".join(lines))
         answer, reply = self._decide(step, q)
         if str(answer).upper() == "A":
-            self.state.reset_counters(step.id)
+            self.state.reset_counters(step.id, "otra ronda")
             return "implement"
         if str(answer).upper() == "B":
             (d / "feedback.md").unlink(missing_ok=True)

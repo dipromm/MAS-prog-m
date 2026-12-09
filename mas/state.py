@@ -37,6 +37,17 @@ CREATE TABLE IF NOT EXISTS decisions (
     text   TEXT NOT NULL
 )
 """
+_HISTORY = """
+CREATE TABLE IF NOT EXISTS step_history (
+    id       INTEGER PRIMARY KEY AUTOINCREMENT,
+    step     TEXT NOT NULL,
+    ts       TEXT NOT NULL,
+    attempts INTEGER NOT NULL,
+    fixes    INTEGER NOT NULL,
+    ci_fails INTEGER NOT NULL,
+    reason   TEXT NOT NULL DEFAULT ''
+)
+"""
 # Columnas añadidas después del esquema inicial: se migran al abrir una base antigua.
 _EXTRA_COLUMNS = {
     "stage": "TEXT NOT NULL DEFAULT ''",
@@ -68,6 +79,8 @@ class State:
         self._db.execute(_PHASES)
         self._db.execute(_SETTINGS)
         self._db.execute(_DECISIONS)
+        self._db.execute(_HISTORY)
+        self._db.execute(_HISTORY)
         have = {r[1] for r in self._db.execute("PRAGMA table_info(steps)")}
         for col, decl in _EXTRA_COLUMNS.items():
             if col not in have:
@@ -159,9 +172,34 @@ class State:
         self._update(step_id, "UPDATE steps SET ci_fails = ci_fails + 1 WHERE id = ?", ())
         return self.get(step_id).ci_fails
 
-    def reset_counters(self, step_id):
-        """Intentos, correcciones y fallos de CI a cero (conserva etapa y coste)."""
+    def reset_counters(self, step_id, reason=""):
+        """Intentos, correcciones y fallos de CI a cero (conserva etapa y coste). Lo que había se archiva
+        en `step_history` para que los informes no lo pierdan (`reason`: reabierto, retry, otra ronda)."""
+        s = self.get(step_id)
+        if s is None:
+            raise KeyError(step_id)
+        if s.attempts or s.fixes or s.ci_fails:
+            self._db.execute(
+                "INSERT INTO step_history (step, ts, attempts, fixes, ci_fails, reason) VALUES (?, ?, ?, ?, ?, ?)",
+                (step_id, self.now().isoformat(timespec="seconds"), s.attempts, s.fixes, s.ci_fails, reason))
         self._update(step_id, "UPDATE steps SET attempts = 0, fixes = 0, ci_fails = 0 WHERE id = ?", ())
+
+    def history(self, step_id):
+        """Contadores archivados del paso, por orden: [{attempts, fixes, ci_fails, reason, ts}]."""
+        rows = self._db.execute(
+            "SELECT attempts, fixes, ci_fails, reason, ts FROM step_history WHERE step = ? ORDER BY id",
+            (step_id,)).fetchall()
+        return [dict(zip(("attempts", "fixes", "ci_fails", "reason", "ts"), r)) for r in rows]
+
+    def totals(self, step_id):
+        """(intentos, rondas de revisión, fallos de CI) de toda la vida del paso: archivo + lo actual."""
+        s = self.get(step_id)
+        if s is None:
+            raise KeyError(step_id)
+        a, f, c = self._db.execute(
+            "SELECT COALESCE(SUM(attempts), 0), COALESCE(SUM(fixes), 0), COALESCE(SUM(ci_fails), 0) "
+            "FROM step_history WHERE step = ?", (step_id,)).fetchone()
+        return a + s.attempts, f + s.fixes, c + s.ci_fails
 
     def phase(self, phase_id):
         """(estado, url del PR) de la fase, o None si el piloto no ha empezado a trabajar en ella."""
