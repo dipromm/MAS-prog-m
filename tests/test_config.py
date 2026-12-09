@@ -88,3 +88,9 @@ def test_ci_per_step_defaults_to_false_in_every_config():
     for name in ("config.yaml", "config.ensayo.yaml", "config.sandbox.yaml"):
         c = yaml.safe_load((ROOT / name).read_text(encoding="utf-8"))
         assert c["ci"]["per_step"] is False, name
+
+
+def test_runner_timeout_only_cuts_really_hung_sessions(cfg):
+    # claude -p con --output-format json no emite nada hasta el final: no hay corte por inactividad posible,
+    # así que el tope por sesión es de una hora y se reintenta sin contar intento
+    assert cfg["runner"]["timeout_s"] == 3600

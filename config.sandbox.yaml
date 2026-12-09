@@ -32,7 +32,7 @@ telegram:
   api_base: https://api.telegram.org
 runner:
   claude: claude            # ejecutable (o ruta) de Claude Code
-  timeout_s: 1200           # sin respuesta en tantos segundos: se corta y se reintenta la etapa
+  timeout_s: 3600           # tope por sesión: se corta y se reintenta la etapa
   transient_retries: 3      # reintentos por red caída o sesión colgada
   retry_wait_s: 60          # espera del 1.er reintento; se duplica en cada uno
   limit_margin_s: 60        # holgura tras la hora de reinicio del límite de uso
