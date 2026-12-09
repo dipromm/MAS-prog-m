@@ -49,6 +49,7 @@ class Ctl:
 
     def __init__(self):
         self.calls, self.statuses, self.deps = [], {}, {}
+        self.reopened = set()
 
     def request_pause(self):
         self.calls.append(("pause",))
@@ -72,6 +73,9 @@ class Ctl:
 
     def dependents(self, step_id):
         return self.deps.get(step_id, [])
+
+    def was_reopened(self, step_id):
+        return step_id in self.reopened
 
     def reopen(self, step_id, comment):
         self.calls.append(("reopen", step_id, comment))
@@ -939,6 +943,22 @@ def test_decide_ver_detalles_sends_the_technical_text_and_keeps_waiting(w):
     assert w.chan.decide("F1-2", make_question(), 30) == ("A", "user")
     texts = w.fake.sent_texts()
     assert any("mod.py y esquema JSON" in t and "F1-2" in t for t in texts[1:])
+
+
+def test_decide_stops_waiting_when_the_step_is_reopened(w):
+    w.script.append(lambda: w.ctl.reopened.add("F1-2"))  # /revisar durante la pregunta
+    assert w.chan.decide("F1-2", make_question(), 30) == (None, "reopened")
+
+
+def test_decide_ignores_a_reopen_of_another_step(w):
+    w.script.append(lambda: w.ctl.reopened.add("F1-9"))
+    w.script.append(lambda: press(w, "Hacer lo mínimo"))
+    assert w.chan.decide("F1-2", make_question(), 30) == ("A", "user")
+
+
+def test_wait_manual_returns_false_when_the_step_is_reopened(w):
+    w.script.append(lambda: w.ctl.reopened.add("F1-0"))
+    assert w.chan.wait_manual("F1-0") is False
 
 
 def test_decide_pausar_returns_none(w):

@@ -851,10 +851,15 @@ class TelegramChannel(Channel):
             if value == PAUSE:
                 return ("pause", None)
             return ("callback", value.upper()) if q.option(value) else None
-        result = self._wait(qid, since, on_text=lambda t: t, on_callback=on_callback, deadline=deadline)
+        def reopened():  # /revisar durante la espera: el bucle cancela la pregunta y replanifica
+            return getattr(self.ctl, "was_reopened", lambda s: False)(step_id)
+        result = self._wait(qid, since, on_text=lambda t: t, on_callback=on_callback, deadline=deadline,
+                            done=reopened)
         if result is None or result[0] == "pause":
             return None, None
         kind, value = result
+        if kind == "done":
+            return None, "reopened"
         if kind == "timeout":
             rec = q.option(q.recommended)
             self.notify(f"{step_id}: sin respuesta en {default_after_min} min; apliqué la recomendada: {rec.text}.")
@@ -885,14 +890,17 @@ class TelegramChannel(Channel):
             f"Paso manual {step_id}: cuando lo termines pulsa Hecho (o escribe /skip {step_id}).",
             [("DONE", "Hecho")], qid)
 
+        def reopened():  # /revisar durante la espera: se cancela, el bucle decide qué hacer
+            return getattr(self.ctl, "was_reopened", lambda s: False)(step_id)
+
         def is_done():
-            return self.ctl is not None and self.ctl.step_status(step_id) in ("done", "skipped")
+            return self.ctl is not None and (self.ctl.step_status(step_id) in ("done", "skipped") or reopened())
         if is_done():
-            return True
+            return not reopened()
         result = self._wait(qid, since,
                             on_text=lambda t: True if t.strip().lower() in ("hecho", "listo", "done") else None,
                             done=is_done)
-        return result is not None
+        return result is not None and not reopened()
 
 
 # ---------- telegram-setup ----------

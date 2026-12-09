@@ -98,7 +98,7 @@ class ScriptChannel(Channel):
     def __init__(self):
         self.notes, self.asked, self.approvals, self.manual_calls = [], [], [], []
         self.answers, self.approve_with, self.manual_with = [], [True], [True]
-        self.on_manual, self.on_approve = None, None
+        self.on_manual, self.on_approve, self.on_decide = None, None, None
         self.pumps, self.on_pump = 0, None
         self.decisions, self.decide_with = [], []  # decide: (paso, Question, minutos por defecto)
         self.stop, self.listens = False, False
@@ -108,6 +108,8 @@ class ScriptChannel(Channel):
 
     def decide(self, step_id, q, default_after_min=None):
         self.decisions.append((step_id, q, default_after_min))
+        if self.on_decide:
+            self.on_decide(len(self.decisions))
         return self.decide_with.pop(0) if self.decide_with else (q.recommended, "user")
 
     def pump(self):
@@ -348,6 +350,33 @@ def test_planner_question_goes_to_the_user_and_answer_comes_back(world):
     assert "Alcance del paso" in second and "B: Hacer más" in second
     assert not (world.root / "runs" / "F1-1" / "questions.md").exists()
     assert world.state.get("F1-1").attempts == 0  # preguntar no es fallar
+
+
+def test_revisar_during_a_question_cancels_the_wait_and_replans(world):
+    world.scenario(planner=[{"actions": [write_action("{runs}/questions.md", question_yaml())]}, PLANNER_OK])
+    loop = world.loop(THREE[:1])
+    world.channel.on_decide = lambda n: loop.reopen("F1-1", "decide tú, no preguntes")
+    world.channel.decide_with = [(None, "reopened")]  # el canal deja de esperar
+    assert loop.run() == "done"
+    assert world.roles() == ["planner", "planner", "implementer", "reviewer"]
+    assert "decide tú, no preguntes" in world.calls()[1]["stdin"]
+    assert not (world.root / "runs" / "F1-1" / "questions.md").exists()
+    assert not (world.root / "runs" / "F1-1" / "answer.md").exists()  # la pregunta no se contestó
+    assert len(world.channel.decisions) == 1  # y no se volvió a preguntar lo mismo
+
+
+def test_revisar_during_a_manual_wait_cancels_it_without_blocking_or_marking_done(world):
+    world.classes = {"F1-1": "manual"}
+    loop = world.loop(THREE[:1])
+    world.channel.manual_with = [False, True]  # la 1.ª espera se corta por /revisar; en la 2.ª el usuario lo marca
+
+    def on_manual(step_id):
+        if len(world.channel.manual_calls) == 1:
+            loop.reopen(step_id, "otra cosa")
+    world.channel.on_manual = on_manual
+    assert loop.run() == "done"
+    assert world.channel.manual_calls == ["F1-1", "F1-1"]  # volvió a esperar tras el /revisar
+    assert world.roles() == []  # un paso manual no se planifica ni se implementa
 
 
 def test_pausing_from_the_question_blocks_without_implementing(world):

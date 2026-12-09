@@ -39,6 +39,10 @@ _OPTION_RE = re.compile(r"^([A-Za-z]):\s*(.*)$")
 _SEVERE = ("high", "medium")
 
 
+class _Replan(Exception):
+    """/revisar llegó mientras se esperaba al usuario: se cancela la espera y el paso vuelve a `plan`."""
+
+
 class _Stop(Exception):
     def __init__(self, outcome):
         super().__init__(outcome)
@@ -207,7 +211,12 @@ class Loop:
 
     def _decide(self, step, q):
         """Pregunta `q` por el canal. Devuelve (respuesta, texto de la respuesta); bloquea si pausa."""
+        self._reopened.discard(step.id)
         answer, source = self.channel.decide(step.id, q, self._default_after(step))
+        if step.id in self._reopened:  # /revisar durante la espera: la pregunta ya no vale
+            self._reopened.discard(step.id)
+            self._note(step, f"pregunta cancelada por /revisar: {q.title}")
+            raise _Replan()
         if answer is None:
             self._block(step, f"pausado a petición tuya: {q.title}")
         opt = None if source == "text" else q.option(answer)
@@ -390,7 +399,10 @@ class Loop:
                 self.state.set_stage(step_id, stage)
                 self.state.set_status(step_id, STATUS_OF[stage])
                 self._note(step, f"etapa {stage}")
-                stage = getattr(self, f"_stage_{stage}")(step)
+                try:
+                    stage = getattr(self, f"_stage_{stage}")(step)
+                except _Replan:  # reopen() ya dejó plan_feedback.md y la etapa en plan
+                    stage = "plan"
                 if stage == DONE:
                     self.state.set_status(step_id, "done")
                     self.state.set_stage(step_id, "")
@@ -714,10 +726,14 @@ class Loop:
                 continue
             manual = [s for s in runnable if self._cls(s) == "manual"]
             if manual:
+                self._reopened.discard(manual[0].id)
                 if self.channel.wait_manual(manual[0].id):
                     if self._status(manual[0].id) != "skipped":  # un /skip no se pisa con done
                         self.state.set_status(manual[0].id, "done")
                     self.state.set_stage(manual[0].id, "")
+                    continue
+                if manual[0].id in self._reopened:  # /revisar durante la espera: se cancela y se vuelve a avisar
+                    self._reopened.discard(manual[0].id)
                     continue
                 self._announce_stop(phase, steps, f"el paso manual {manual[0].id} no está hecho")
                 return BLOCKED
