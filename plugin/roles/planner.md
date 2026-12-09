@@ -35,9 +35,22 @@ Con exactamente estas secciones, en este orden:
 Los tests salen del criterio "Hecho cuando" de la ficha y van primero.
 
 `## Comprobación` es obligatoria: los comandos exactos que demuestran el "Hecho cuando",
-en un bloque de código, uno por línea y ejecutables desde la raíz del repo (sin `git push`,
-`merge`, `reset` ni `clean`). Las puertas del orquestador (`mas/gates.py`) ejecutan solo
-esos comandos. Si la sección falta o está vacía, el fallo es tuyo y el paso no avanza.
+en un bloque de código, uno por línea y ejecutables desde la raíz del repo. Las puertas del
+orquestador (`mas/gates.py`) ejecutan solo esos comandos. Si la sección falta, está vacía o
+rompe las restricciones de abajo, el fallo es tuyo, cuenta como intento y el plan vuelve a ti.
+
+## Restricciones del sistema
+
+- `## Comprobación`: solo comandos locales y deterministas. Sin red ni nada que la necesite:
+  nada de `gh`, `git push`, `git fetch`, `curl`, `wget` ni `pip download`.
+- Las comprobaciones corren antes del commit del paso: nada de `git diff --exit-code` ni
+  `git status` contra HEAD sobre ficheros que el paso cambia (fallan siempre).
+- Un fichero generado (esquema, lockfile, doc) se comprueba con un test que lo regenera y lo
+  compara con el árbol de trabajo, no con git.
+- El sistema no hace push de ramas de paso y el CI solo se mira en el PR de fase: no pongas
+  comprobaciones de CI en el plan; si hay un objetivo de CI, anótalo como nota para el PR.
+- Rutas protegidas (`plugin/protected.json`: `data/`, `IA_OWL/`, `IA_JSON/`, `.github/`...):
+  solo se tocan las excepciones `allow_protected` que la ficha lista; sin ellas, no las planees.
 
 `## Decisiones tomadas` también es obligatoria. Las decisiones técnicas las tomas tú, eligiendo
 lo más simple y estándar; el revisor comprueba que son razonables y el usuario las ve en su

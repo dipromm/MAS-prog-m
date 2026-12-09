@@ -56,7 +56,7 @@ def test_skill_has_frontmatter_and_is_short(skill):
 @pytest.mark.parametrize("role", ROLES)
 def test_role_prompt_under_60_lines(role):
     text = (PLUGIN / "roles" / f"{role}.md").read_text(encoding="utf-8")
-    assert 10 < len(text.splitlines()) < 100  # planner e implementer llevan la regla de preguntas y el ejemplo
+    assert 10 < len(text.splitlines()) < 115  # planner e implementer llevan la regla de preguntas y el ejemplo
 
 
 QUESTION_FIELDS = ("titulo", "problema", "por_que_importa", "motivo_para_preguntar", "recomendada", "opciones",
@@ -102,6 +102,15 @@ def test_planner_requires_comprobacion_section_with_code_block():
     assert "## Comprobación" in text
     assert "bloque de código" in text and "Hecho cuando" in text
     assert "mas/gates.py" in text or "las puertas" in text
+
+
+def test_planner_has_system_restrictions_section():
+    text = (ROOT / "plugin" / "roles" / "planner.md").read_text(encoding="utf-8")
+    assert "## Restricciones del sistema" in text
+    sec = text.split("## Restricciones del sistema", 1)[1].split("\n## ", 1)[0]
+    for needle in ("gh", "git push", "git fetch", "curl", "wget", "red", "deterministas", "git diff --exit-code",
+                   "git status", "antes del commit", "regenera", "no hace push", "PR de fase", "allow_protected"):
+        assert needle in sec, needle
 
 
 # ---------- regla única de cuándo preguntar, formato de pregunta y decisiones tomadas ----------
