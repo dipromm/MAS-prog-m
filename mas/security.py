@@ -5,9 +5,10 @@ Fallan cerradas: si una herramienta activada falta o no responde, `fault="tool"`
 La salida nunca incluye el secreto: solo fichero, línea y regla.
 """
 import json
+import os
 import shutil
+import sys
 import tempfile
-import tomllib
 from fnmatch import fnmatch
 from pathlib import Path, PurePosixPath
 
@@ -121,76 +122,135 @@ def _tree(repo, run):
     return [p for p in out.splitlines() if (Path(repo) / p).is_file()]
 
 
-def _requirements(path, text):
-    """Líneas de requirements que audita pip-audit (sin el propio proyecto ni rutas locales)."""
-    if PurePosixPath(path).name != "pyproject.toml":
-        return [l.strip() for l in text.splitlines()
-                if l.strip() and not l.strip().startswith(("#", "-e", "-r", "-c", ".", "/"))]
-    project = tomllib.loads(text).get("project") or {}
-    deps = list(project.get("dependencies") or [])
-    for extra in (project.get("optional-dependencies") or {}).values():
-        deps += extra
-    own = str(project.get("name") or "").lower()
-    return [d for d in deps if d.split("[")[0].strip().lower() != own]
-
-
 class _ToolError(Exception):
     pass
 
 
-def _audit(tool, text, tmp, timeout, run):
-    """{"paquete: aviso"} de un manifiesto (texto de Cargo.lock o de requirements)."""
-    if not text.strip():
+NOT_A_VULN = ("Esto no es una vulnerabilidad: es un fallo de la herramienta (resolución, red o instalación) "
+              "y no hay nada que corregir en el código. Reintenta con /retry cuando esté arreglado.")
+
+
+def _run_report(argv, report, timeout, run, parse, retries=1):
+    """Ejecuta una auditoría y `parse`a su salida. Un fallo interno de la herramienta se reintenta `retries`
+    veces; si sigue, `_ToolError` con el aviso de que no es un hallazgo."""
+    for attempt in range(retries + 1):
+        if report:
+            report.unlink(missing_ok=True)
+        code, out = run(argv, report.parent if report else None, timeout)
+        try:
+            return parse(code, out)
+        except (OSError, ValueError, KeyError, TypeError, StopIteration):
+            last = f"{argv[0]} falló (código {code}):\n{gates.trim(out, 15)}"
+    raise _ToolError(f"{last}\n{NOT_A_VULN}")
+
+
+def _cargo_vulns(lock_text, tmp, timeout, run):
+    """{"paquete: aviso"} de un Cargo.lock."""
+    if not lock_text.strip():
         return set()
-    src, report = Path(tmp) / ("Cargo.lock" if tool == "cargo-audit" else "requirements.txt"), Path(tmp) / "r.json"
-    src.write_text(text, encoding="utf-8", newline="\n")
-    report.unlink(missing_ok=True)
-    if tool == "cargo-audit":
-        code, out = run(["cargo-audit", "audit", "--json", "-f", str(src)], tmp, timeout)
-    else:
-        code, out = run(["pip-audit", "-r", str(src), "-f", "json", "-o", str(report),
-                         "--progress-spinner", "off"], tmp, timeout)
-    try:
-        if tool == "cargo-audit":
-            data = json.loads(next(l for l in out.splitlines() if l.startswith("{")))
-            return {f"{v['package']['name']}: {v['advisory']['id']}" for v in data["vulnerabilities"]["list"]}
+    src = Path(tmp) / "Cargo.lock"
+    src.write_text(lock_text, encoding="utf-8", newline="\n")
+
+    def parse(code, out):
+        data = json.loads(next(l for l in out.splitlines() if l.startswith("{")))
+        return {f"{v['package']['name']}: {v['advisory']['id']}" for v in data["vulnerabilities"]["list"]}
+    return _run_report(["cargo-audit", "audit", "--json", "-f", str(src)], Path(tmp) / "r.json", timeout, run, parse)
+
+
+def target_python(env=None):
+    """Intérprete del repo objetivo (`MAS_TARGET_PYTHON`, lo fija `paths.target_venv`) o el de MAS."""
+    return (env if env is not None else os.environ).get("MAS_TARGET_PYTHON") or sys.executable
+
+
+def _env_vulns(python, tmp, timeout, run):
+    """{"paquete: aviso"} del entorno YA instalado de `python` (pip-audit --path): no re-resuelve pyproject."""
+    code, out = run([python, "-c", "import sysconfig;print(sysconfig.get_paths()['purelib'])"], tmp, timeout)
+    site = out.strip().splitlines()[-1] if code == 0 and out.strip() else ""
+    if not site:
+        raise _ToolError(f"no pude localizar el site-packages de {python}:\n{gates.trim(out, 10)}")
+    report = Path(tmp) / "pip-audit.json"
+
+    def parse(code, out):
         data = json.loads(report.read_text(encoding="utf-8"))
         return {f"{d['name']}: {v['id']}" for d in data["dependencies"] for v in d.get("vulns", [])}
-    except (OSError, ValueError, KeyError, TypeError, StopIteration):
-        raise _ToolError(f"{tool} falló (código {code}):\n{gates.trim(out, 15)}") from None
+    return _run_report(["pip-audit", "--path", site, "-f", "json", "-o", str(report), "--progress-spinner", "off"],
+                       report, timeout, run, parse)
 
 
-def audit_gate(repo, base, opts, timeout=gates.TIMEOUT_S, run=gates.run_cmd, which=shutil.which):
-    """Audita el árbol y `base` (main). Las vulnerabilidades nuevas bloquean; las de `base` van en warnings."""
-    cargo, python = _manifests(_tree(repo, run))
-    jobs = [(t, files) for t, key, files in (("cargo-audit", "cargo_audit", cargo),
-                                             ("pip-audit", "pip_audit", python)) if opts[key] and files]
+def _pip_vulns(python, timeout, run):
+    with tempfile.TemporaryDirectory() as tmp:
+        return _env_vulns(python, tmp, timeout, run)
+
+
+def _save_baseline(path, vulns):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"vulns": sorted(vulns)}, indent=1), encoding="utf-8", newline="\n")
+
+
+def refresh_baseline(repo, opts, path, python=None, timeout=gates.TIMEOUT_S, run=gates.run_cmd,
+                     which=shutil.which):
+    """Guarda en `path` las vulnerabilidades del entorno del repo objetivo (la referencia «lo que ya había»,
+    se renueva al empezar cada fase). "" si fue bien o no aplica; si no, el motivo (no escribe nada)."""
+    _, python_files = _manifests(_tree(repo, run))
+    if not (opts["pip_audit"] and python_files and which("pip-audit")):
+        return ""
+    try:
+        _save_baseline(path, _pip_vulns(python or target_python(), timeout, run))
+    except _ToolError as e:
+        return str(e)
+    return ""
+
+
+def _load_baseline(path):
+    try:
+        return set(json.loads(Path(path).read_text(encoding="utf-8"))["vulns"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def audit_gate(repo, base, opts, timeout=gates.TIMEOUT_S, run=gates.run_cmd, which=shutil.which,
+               python=None, baseline=None):
+    """Cargo.lock: audita el árbol y `base` (main). Python: audita el entorno ya instalado del repo objetivo y
+    compara con `baseline` (la auditoría al empezar la fase). Lo nuevo bloquea; lo anterior va en warnings."""
+    cargo, python_files = _manifests(_tree(repo, run))
+    jobs = [t for t, key, files in (("cargo-audit", "cargo_audit", cargo), ("pip-audit", "pip_audit", python_files))
+            if opts[key] and files]
     if not jobs:
         return Gate("dependencias", True, skipped=True)
-    in_base = set(_git(repo, run, "ls-tree", "-r", "--name-only", base).splitlines())
-    new, old = set(), set()
+    new, old, notes = set(), set(), ""
     try:
-        for tool, files in jobs:
+        for tool in jobs:
             if not which(tool):
                 return _missing("dependencias", tool)
-            for path in files:
+        if "cargo-audit" in jobs:
+            in_base = set(_git(repo, run, "ls-tree", "-r", "--name-only", base).splitlines())
+            for path in cargo:
                 head = (Path(repo) / path).read_text(encoding="utf-8")
                 prev = _git(repo, run, "show", f"{base}:{path}") if path in in_base else ""
-                if tool == "pip-audit":
-                    head = "\n".join(_requirements(path, head))
-                    prev = "\n".join(_requirements(path, prev))
                 with tempfile.TemporaryDirectory() as tmp:
-                    now = _audit(tool, head, tmp, timeout, run)
-                    was = now if prev.strip() == head.strip() else _audit(tool, prev, tmp, timeout, run)
+                    now = _cargo_vulns(head, tmp, timeout, run)
+                    was = now if prev.strip() == head.strip() else _cargo_vulns(prev, tmp, timeout, run)
                 new |= {f"{path}: {v}" for v in now - was}
                 old |= {f"{path}: {v}" for v in now & was}
-    except (_ToolError, tomllib.TOMLDecodeError) as e:
+        if "pip-audit" in jobs:
+            now = _pip_vulns(python or target_python(), timeout, run)
+            was = _load_baseline(baseline) if baseline else None
+            if was is None:
+                was = now
+                notes = ("sin línea base de la auditoría de main: se toma el estado actual del entorno "
+                         f"({len(now)} avisos) y solo lo que aparezca después cuenta como nuevo")
+                if baseline:
+                    _save_baseline(baseline, now)
+            new |= now - was
+            old |= now & was
+    except _ToolError as e:
         return Gate("dependencias", False, str(e), fault="tool")
     warnings = tuple(sorted(old))
     if new:
         return Gate("dependencias", False, "Vulnerabilidades nuevas respecto a main:\n"
                     + "\n".join(f"- {v}" for v in sorted(new)), warnings=warnings)
-    return Gate("dependencias", True, warnings=warnings)
+    return Gate("dependencias", True, notes, warnings=warnings)
 
 
 # ---------- mas-check ----------

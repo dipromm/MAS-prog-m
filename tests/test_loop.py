@@ -1288,6 +1288,24 @@ def test_audit_warnings_notify_once_and_do_not_block(world, monkeypatch):
     assert sum("PYSEC-1" in n for n in world.channel.notes) == 1
 
 
+def test_phase_start_renews_the_audit_baseline(world, monkeypatch):
+    secure(world, pip_audit=True)
+    seen = []
+    monkeypatch.setattr("mas.loop.security.refresh_baseline",
+                        lambda repo, opts, path, **k: seen.append(path) or "")
+    world.scenario()
+    world.loop().run(only_phase="F1")
+    assert seen and seen[0] == world.root / "runs" / "_baseline" / "pip-audit.json" and len(seen) == 1
+
+
+def test_a_failed_baseline_does_not_block_the_phase_but_is_reported(world, monkeypatch):
+    secure(world, pip_audit=True)
+    monkeypatch.setattr("mas.loop.security.refresh_baseline", lambda *a, **k: "pip-audit falló: no es una vulnerabilidad")
+    world.scenario()
+    world.loop().run(only_phase="F1")
+    assert any("no es una vulnerabilidad" in n for n in world.channel.notes)
+
+
 def test_audit_is_skipped_when_the_step_does_not_touch_dependencies(world, monkeypatch):
     secure(world, pip_audit=True, cargo_audit=True)
     monkeypatch.setattr("mas.loop.security.audit_gate", lambda *a, **k: pytest.fail("no debía auditar"))

@@ -121,6 +121,7 @@ class Loop:
         self.gate_timeout = cfg.get("gates", {}).get("timeout_s", gates.TIMEOUT_S)
         self.security = security.settings(cfg)
         self.pause_flag = self.runs / "pause.flag"
+        self.audit_baseline = self.runs / "_baseline" / "pip-audit.json"  # auditoría de main al abrir la fase
         self._reopened = set()  # pasos reabiertos con /revisar mientras esperaban el OK del plan
 
     # ---------- utilidades ----------
@@ -505,7 +506,10 @@ class Loop:
                                           plan=_read(d / "plan.md"), timeout=t))
         if results[-1].ok and (self.security["cargo_audit"] or self.security["pip_audit"]):
             if security.deps_changed(self.target, phase_branch(step.phase)):
-                results.append(security.audit_gate(self.target, self.ops.base_ref(), self.security, timeout=t))
+                results.append(security.audit_gate(self.target, self.ops.base_ref(), self.security, timeout=t,
+                                                   baseline=self.audit_baseline))
+                if results[-1].ok and results[-1].output:
+                    self._note(step, f"dependencias: {results[-1].output}")
                 self._warn_audit(step, results[-1].warnings)
             else:
                 self._note(step, "dependencias: se salta (el paso no cambia ficheros de dependencias)")
@@ -701,6 +705,7 @@ class Loop:
                     return BLOCKED
                 if not self.state.phase(phase):
                     self.state.set_phase(phase, "open")
+                    self._renew_audit_baseline(phase)
                 outcome = self.run_step(auto[0].id)
                 if outcome != DONE:
                     if outcome == BLOCKED:
@@ -721,6 +726,13 @@ class Loop:
             self._announce_stop(phase, steps, "no quedan pasos que el piloto pueda ejecutar")
             return BLOCKED
         return self._finish_phase(phase, steps)
+
+    def _renew_audit_baseline(self, phase):
+        """Al abrir la fase: guarda las vulnerabilidades que el entorno del objetivo ya tiene (referencia de la
+        puerta de dependencias). Si falla no bloquea: la puerta tomará la referencia cuando haga falta."""
+        why = security.refresh_baseline(self.target, self.security, self.audit_baseline, timeout=self.gate_timeout)
+        if why:
+            self.channel.notify(f"Fase {phase}: no pude guardar la línea base de la auditoría de dependencias. {why[:600]}")
 
     def _pr_body(self, steps):
         def lines(group):

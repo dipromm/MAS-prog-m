@@ -120,20 +120,43 @@ def pip_json(*vulns):
     return json.dumps({"dependencies": [{"name": n, "version": "1", "vulns": [{"id": i}]} for n, i in vulns]})
 
 
-def fake_audit(seen):
-    """pip-audit falso: vulnerabilidades según los paquetes del requirements que le pasan."""
+@pytest.fixture
+def venv(tmp_path):
+    """site-packages falso: `installed.txt` dice qué paquetes hay instalados."""
+    site = tmp_path / "venv" / "site-packages"
+    site.mkdir(parents=True)
+    (site / "installed.txt").write_text("", encoding="utf-8")
+    return site
+
+
+def install(site, *names):
+    (site / "installed.txt").write_text("\n".join(names), encoding="utf-8")
+
+
+def fake_audit(site, seen=None, fail_times=0):
+    """pip-audit falso: audita el entorno instalado (`--path`), no resuelve nada; cargo-audit falso por Cargo.lock."""
+    calls = {"n": 0}
+
     def run(argv, cwd, timeout=0, shell=False):
         if argv[0] == "git":
             return security.gates.run_cmd(argv, cwd, timeout)
+        if argv[0] == "PY":
+            return 0, str(site)
         if argv[0] == "pip-audit":
-            reqs = Path(argv[argv.index("-r") + 1]).read_text(encoding="utf-8")
-            seen.append(reqs)
-            vulns = [(n, f"PYSEC-{n}") for n in ("viejo", "nuevo") if n in reqs]
+            calls["n"] += 1
+            assert "-r" not in argv and argv[argv.index("--path") + 1] == str(site)
+            if seen is not None:
+                seen.append(argv)
+            if calls["n"] <= fail_times:
+                return 1, "ERROR:pip_audit._virtual_env:internal pip failure: ResolutionImpossible"
+            pkgs = (site / "installed.txt").read_text(encoding="utf-8").split()
+            vulns = [(n, f"PYSEC-{n}") for n in pkgs if n in ("viejo", "nuevo")]
             Path(argv[argv.index("-o") + 1]).write_text(pip_json(*vulns), encoding="utf-8")
             return (1 if vulns else 0), ""
         lock = Path(argv[argv.index("-f") + 1]).read_text(encoding="utf-8")
         vulns = [{"advisory": {"id": "RUSTSEC-1"}, "package": {"name": "crate"}}] if "crate" in lock else []
         return (1 if vulns else 0), json.dumps({"vulnerabilities": {"list": vulns}})
+    run.calls = calls
     return run
 
 
@@ -147,41 +170,92 @@ def commit(repo):
     git(repo, "commit", "-q", "-m", "chore: deps")
 
 
-def test_audit_blocks_new_and_only_warns_about_those_in_main(repo):
-    write(repo, "pyproject.toml", pyproject("viejo"))
-    commit(repo)
-    seen = []
-    g = security.audit_gate(repo, "main", ALL, run=fake_audit(seen), which=found)
-    assert g.ok and "PYSEC-viejo" in "".join(g.warnings) and len(seen) == 1  # sin cambios: no audita dos veces
-    assert "pytest" in seen[0] and "p[x]" not in seen[0]
+def gate(repo, run, baseline, **kw):
+    return security.audit_gate(repo, "main", ALL, run=run, which=found, python="PY", baseline=baseline, **kw)
+
+
+def test_audit_checks_the_installed_env_and_only_new_findings_block(repo, venv, tmp_path):
     write(repo, "pyproject.toml", pyproject("viejo", "nuevo"))
-    g = security.audit_gate(repo, "main", ALL, run=fake_audit([]), which=found)
-    assert not g.ok and "PYSEC-nuevo" in g.output and "PYSEC-viejo" not in g.output and g.warnings
+    base = tmp_path / "b" / "pip-audit.json"
+    install(venv, "viejo")
+    run = fake_audit(venv)
+    assert security.refresh_baseline(repo, ALL, base, python="PY", run=run, which=found) == ""
+    install(venv, "viejo", "nuevo")
+    g = gate(repo, run, base)
+    assert not g.ok and "PYSEC-nuevo" in g.output and "PYSEC-viejo" not in g.output
+    assert "viejo" in "".join(g.warnings) and not g.fault
+    install(venv, "viejo")
+    g = gate(repo, run, base)
+    assert g.ok and "PYSEC-viejo" in "".join(g.warnings)
 
 
-def test_audit_new_requirements_and_cargo_lock(repo):
-    write(repo, "requirements.txt", "-e .\nnuevo==1\n")
+def test_audit_never_re_resolves_pyproject(repo, venv, tmp_path):
+    write(repo, "pyproject.toml", pyproject("jsonschema==4.26.0"))
     seen = []
-    assert not security.audit_gate(repo, "main", ALL, run=fake_audit(seen), which=found).ok
-    assert "-e" not in seen[0]
-    (repo / "requirements.txt").unlink()
+    base = tmp_path / "b.json"
+    base.write_text(json.dumps({"vulns": []}), encoding="utf-8")
+    assert gate(repo, fake_audit(venv, seen), base).ok
+    assert len(seen) == 1 and "-r" not in seen[0]
+
+
+def test_audit_without_baseline_takes_the_current_env_and_says_so(repo, venv, tmp_path):
+    write(repo, "requirements.txt", "viejo\n")
+    install(venv, "viejo")
+    base = tmp_path / "runs" / "_baseline" / "pip-audit.json"
+    g = gate(repo, fake_audit(venv), base)
+    assert g.ok and "sin línea base" in g.output and base.is_file()
+    assert json.loads(base.read_text(encoding="utf-8"))["vulns"] == ["viejo: PYSEC-viejo"]
+
+
+def test_audit_retries_once_an_internal_tool_failure(repo, venv, tmp_path):
+    write(repo, "requirements.txt", "x\n")
+    base = tmp_path / "b.json"
+    base.write_text(json.dumps({"vulns": []}), encoding="utf-8")
+    run = fake_audit(venv, fail_times=1)
+    assert gate(repo, run, base).ok and run.calls["n"] == 2
+
+
+def test_audit_persistent_internal_failure_is_not_a_vulnerability(repo, venv, tmp_path):
+    write(repo, "requirements.txt", "x\n")
+    base = tmp_path / "b.json"
+    base.write_text(json.dumps({"vulns": []}), encoding="utf-8")
+    run = fake_audit(venv, fail_times=9)
+    g = gate(repo, run, base)
+    assert not g.ok and g.fault == "tool" and run.calls["n"] == 2
+    assert "no es una vulnerabilidad" in g.output and "ResolutionImpossible" in g.output
+
+
+def test_refresh_baseline_reports_failure_and_writes_nothing(repo, venv, tmp_path):
+    write(repo, "requirements.txt", "x\n")
+    base = tmp_path / "b" / "pip-audit.json"
+    why = security.refresh_baseline(repo, ALL, base, python="PY", run=fake_audit(venv, fail_times=9), which=found)
+    assert "no es una vulnerabilidad" in why and not base.exists()
+    assert security.refresh_baseline(repo, {**ALL, "pip_audit": False}, base, python="PY",
+                                     run=fake_audit(venv), which=found) == ""
+    assert not base.exists()
+
+
+def test_audit_cargo_lock_still_compares_against_main(repo, venv, tmp_path):
     write(repo, "engine/Cargo.lock", "crate\n")
-    g = security.audit_gate(repo, "main", ALL, run=fake_audit([]), which=found)
+    g = gate(repo, fake_audit(venv), tmp_path / "b.json")
     assert not g.ok and "RUSTSEC-1" in g.output
     off = {**ALL, "cargo_audit": False}
-    assert security.audit_gate(repo, "main", off, run=fake_audit([]), which=found).skipped
+    assert security.audit_gate(repo, "main", off, run=fake_audit(venv), which=found, python="PY",
+                               baseline=tmp_path / "b.json").skipped
 
 
-def test_audit_fails_closed(repo):
+def test_audit_fails_closed(repo, venv, tmp_path):
     write(repo, "requirements.txt", "nuevo\n")
-    g = security.audit_gate(repo, "main", ALL, which=lambda t: None)
+    g = security.audit_gate(repo, "main", ALL, which=lambda t: None, python="PY", baseline=tmp_path / "b.json")
     assert not g.ok and g.fault == "tool" and "pip-audit" in g.output
 
     def broken(argv, cwd, timeout=0, shell=False):
         if argv[0] == "git":
             return security.gates.run_cmd(argv, cwd, timeout)
+        if argv[0] == "PY":
+            return 0, str(venv)
         return 1, "sin red"
-    g = security.audit_gate(repo, "main", ALL, run=broken, which=found)
+    g = gate(repo, broken, tmp_path / "b.json")
     assert not g.ok and g.fault == "tool" and "sin red" in g.output
 
 
