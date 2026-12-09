@@ -535,3 +535,27 @@ def test_analyze_diff_reports_protected_files_unless_allowed():
     diff = ("diff --git a/data/x.json b/data/x.json\n--- a/data/x.json\n+++ b/data/x.json\n@@ -1 +1 @@\n-a\n+b\n")
     assert gates.analyze_diff(diff, ["data"]) == ["fichero protegido modificado: data/x.json"]
     assert gates.analyze_diff(diff, ["data"], allow=["data/"]) == []
+
+
+def test_diff_ignores_phase_commits_the_step_branch_lacks(tmp_path):
+    """Caso F3-1: la fase avanzó (con tests) después de crear la rama del paso."""
+    repo = make_repo(tmp_path, {"t.py": "def test_a():\n    assert 1\n"})
+    git(repo, "checkout", "-q", "-b", "step/F1-1")
+    git(repo, "checkout", "-q", "phase/F1")
+    write(repo, "t.py", "def test_a():\n    assert 1\n    assert 2\n\ndef test_b():\n    assert 3\n")
+    git(repo, "commit", "-q", "-am", "test: F0 de la fase")
+    git(repo, "checkout", "-q", "step/F1-1")  # no tiene los tests nuevos de la fase
+    write(repo, "n.py", "x = 1\n")
+    assert gates.check_diff(repo, "phase/F1").ok
+
+
+def test_diff_still_flags_own_deleted_asserts_after_phase_advanced(tmp_path):
+    repo = make_repo(tmp_path, {"t.py": "def test_a():\n    assert 1\n    assert 2\n"})
+    git(repo, "checkout", "-q", "-b", "step/F1-1")
+    git(repo, "checkout", "-q", "phase/F1")
+    write(repo, "o.py", "y = 1\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "feat: avanza la fase")
+    git(repo, "checkout", "-q", "step/F1-1")
+    write(repo, "t.py", "def test_a():\n    assert 1\n")
+    assert not gates.check_diff(repo, "phase/F1").ok

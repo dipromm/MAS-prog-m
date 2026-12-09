@@ -117,7 +117,21 @@ class GitOps:
         base = phase_branch(phase)
         if not self.exists(base):
             raise GitOpsError(f"no existe la rama de fase {base}")
-        return self._switch(step_branch(step_id), base)
+        step = step_branch(step_id)
+        if not self.exists(step):
+            return self._switch(step, base)
+        if self._git("merge-base", "--is-ancestor", base, step, check=False).returncode == 0:
+            return self._switch(step, base)  # ya contiene la punta de la fase
+        # Rama desfasada: la fase avanzó (otros pasos) después de crearla.
+        if self._git("rev-list", "--count", f"{base}..{step}").stdout.strip() == "0":
+            self._git("checkout", "-B", step, base)  # sin commits propios: se recrea desde la fase
+            return step
+        self._git("checkout", step)
+        if self._git("rebase", base, check=False).returncode != 0:
+            self._git("rebase", "--abort", check=False)
+            raise GitOpsError(f"rama de paso desfasada: {step} tiene commits propios que chocan con {base}; "
+                              "no se ha tocado nada, rebásala a mano")
+        return step
 
     def finish_step(self, step_id, phase):
         """Integra step/<id> en phase/<fase> con fast-forward (nunca toca main)."""
@@ -143,9 +157,31 @@ class GitOps:
 
     # --- push, PR, CI ---
     def push(self, branch):
-        """Publica solo phase/* o step/*, sin force."""
+        """Publica solo phase/* o step/*, sin force. Devuelve la rama publicada.
+
+        Si `step/*` ya está en el remoto y no es ancestro de la local (tras un rebase en
+        `start_step`), no se reescribe: la copia va a `backup/<paso>-<n>` (la devuelve) y la
+        rama remota queda intacta. Quien llama debe avisar de que la rama no es la del paso."""
         check_branch(branch)
+        if branch.startswith("step/") and self._diverged_from_remote(branch):
+            n = 1
+            while self._remote_sha(f"backup/{branch[5:]}-{n}"):
+                n += 1
+            backup = f"backup/{branch[5:]}-{n}"
+            self._git("push", self.remote, f"refs/heads/{branch}:refs/heads/{backup}")
+            return backup
         self._git("push", "-u", self.remote, f"refs/heads/{branch}:refs/heads/{branch}")
+        return branch
+
+    def _remote_sha(self, branch):
+        r = self._git("ls-remote", "--heads", self.remote, f"refs/heads/{branch}", check=False)
+        return r.stdout.split()[0] if r.returncode == 0 and r.stdout.strip() else None
+
+    def _diverged_from_remote(self, branch):
+        sha = self._remote_sha(branch)
+        if not sha:
+            return False
+        return self._git("merge-base", "--is-ancestor", sha, f"refs/heads/{branch}", check=False).returncode != 0
 
     def open_pr(self, phase, title, body=""):
         """PR de phase/<fase> a main (la devuelve si ya existe). No hace merge."""

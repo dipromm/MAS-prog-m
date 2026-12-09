@@ -318,6 +318,8 @@ class Loop:
     def _ensure_branch(self, step):
         branch = step_branch(step.id)
         if self.ops.current_branch() == branch:
+            if self.ops.is_clean():  # al reanudar: si la fase avanzó, se pone al día la rama del paso
+                self.ops.start_step(step.id, step.phase)
             return
         if not self.ops.is_clean():
             self._block(step, "el repo tiene cambios sin commit y hay que cambiar de rama")
@@ -750,7 +752,12 @@ class Loop:
         if not self.ci_enabled:
             return "finish"
         branch = step_branch(step.id)
-        self.ops.push(branch)
+        pushed = self.ops.push(branch)
+        if pushed != branch:  # la rama del paso cambió de historia (rebase): no se reescribe el remoto
+            self._note(step, f"copia de seguridad en {pushed} (la rama {branch} del remoto tiene otra historia)")
+            self.channel.notify(f"{step.id}: {branch} ya estaba en el remoto con otra historia; "
+                                f"no se fuerza: copia de seguridad en {pushed}. Sin CI por paso; se mira en el PR de fase.")
+            return "finish"
         if not self.ci_per_step:  # se publica (copia de seguridad) pero no se espera: la CI se mira en el PR de fase
             return "finish"
         res = self.ops.wait_ci(branch)

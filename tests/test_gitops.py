@@ -390,3 +390,89 @@ def test_real_failure_after_a_cancelled_run_is_still_a_failure(env):
     env.fake.conclusions = ["cancelled", "failure"]
     res = env.ops.wait_ci("phase/F1")
     assert not res.ok and not res.missing and not res.workflow_error
+
+
+# ---------- rama de paso desfasada ----------
+
+def _advance_phase(env, name="p.txt"):
+    env.ops.start_phase("F1")
+    edit(env, name, "p\n")
+    env.ops.commit("feat: avanza la fase")
+    return git(env.repo, "rev-parse", "phase/F1")
+
+
+def test_start_step_recreates_stale_branch_without_own_commits(env):
+    env.ops.start_phase("F1")
+    env.ops.start_step("F1-1", "F1")
+    tip = _advance_phase(env)
+    env.ops.start_step("F1-1", "F1")
+    assert env.ops.current_branch() == "step/F1-1"
+    assert git(env.repo, "rev-parse", "step/F1-1") == tip
+
+
+def test_start_step_rebases_stale_branch_with_own_commits(env):
+    env.ops.start_phase("F1")
+    env.ops.start_step("F1-1", "F1")
+    edit(env, "s.txt", "s\n")
+    env.ops.commit("feat: propio")
+    tip = _advance_phase(env)
+    env.ops.start_step("F1-1", "F1")
+    assert env.ops.current_branch() == "step/F1-1"
+    git(env.repo, "merge-base", "--is-ancestor", tip, "step/F1-1")
+    assert (env.repo / "s.txt").exists() and (env.repo / "p.txt").exists()
+    assert git(env.repo, "rev-list", "--count", f"{tip}..step/F1-1") == "1"
+
+
+def test_start_step_stale_conflict_blocks_and_touches_nothing(env):
+    env.ops.start_phase("F1")
+    env.ops.start_step("F1-1", "F1")
+    edit(env, "c.txt", "paso\n")
+    env.ops.commit("feat: propio")
+    step_tip = git(env.repo, "rev-parse", "step/F1-1")
+    _advance_phase(env, "c.txt")
+    phase_tip = git(env.repo, "rev-parse", "phase/F1")
+    with pytest.raises(GitOpsError, match="rama de paso desfasada"):
+        env.ops.start_step("F1-1", "F1")
+    assert git(env.repo, "rev-parse", "step/F1-1") == step_tip
+    assert git(env.repo, "rev-parse", "phase/F1") == phase_tip
+    assert git(env.repo, "status", "--porcelain") == ""
+    assert not (env.repo / ".git" / "rebase-merge").exists()
+
+
+def test_start_step_stale_while_on_the_step_branch(env):
+    env.ops.start_phase("F1")
+    env.ops.start_step("F1-1", "F1")
+    tip = _advance_phase(env)
+    git(env.repo, "checkout", "-q", "step/F1-1")
+    env.ops.start_step("F1-1", "F1")
+    assert git(env.repo, "rev-parse", "step/F1-1") == tip
+
+
+def test_push_after_rebase_goes_to_backup_branch_without_force(env):
+    env.ops.start_phase("F1")
+    env.ops.start_step("F1-1", "F1")
+    edit(env, "s.txt", "s\n")
+    env.ops.commit("feat: propio")
+    assert env.ops.push("step/F1-1") == "step/F1-1"
+    old_remote = git(env.remote, "rev-parse", "step/F1-1")
+    _advance_phase(env)
+    env.ops.start_step("F1-1", "F1")  # rebase: la historia local ya no contiene la remota
+    new_local = git(env.repo, "rev-parse", "step/F1-1")
+    assert new_local != old_remote
+    assert env.ops.push("step/F1-1") == "backup/F1-1-1"
+    assert git(env.remote, "rev-parse", "step/F1-1") == old_remote  # intacta
+    assert git(env.remote, "rev-parse", "backup/F1-1-1") == new_local
+    assert env.ops.push("step/F1-1") == "backup/F1-1-2"  # no pisa la copia anterior
+    assert git(env.remote, "rev-parse", "backup/F1-1-1") == new_local
+
+
+def test_push_fast_forward_of_existing_step_branch_is_normal(env):
+    env.ops.start_phase("F1")
+    env.ops.start_step("F1-1", "F1")
+    edit(env, "s.txt", "s\n")
+    env.ops.commit("feat: uno")
+    env.ops.push("step/F1-1")
+    edit(env, "t.txt", "t\n")
+    sha = env.ops.commit("feat: dos")
+    assert env.ops.push("step/F1-1") == "step/F1-1"
+    assert git(env.remote, "rev-parse", "step/F1-1") == sha

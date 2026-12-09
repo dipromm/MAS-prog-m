@@ -437,14 +437,18 @@ def analyze_diff(diff, protected=PROTECTED, allow=()):
 
 
 def check_diff(repo, base, protected=PROTECTED, timeout=120, allow=()):
-    """Compara el árbol de trabajo con `base` (la rama de fase). Ver `analyze_diff`.
+    """Compara el árbol de trabajo con el merge-base de `base` (la rama de fase) y HEAD: solo los
+    cambios propios del paso, aunque la fase haya avanzado después de crear su rama. Ver `analyze_diff`.
 
     Marca los ficheros nuevos con `git add -N` para que entren en el diff; no hace commit.
     """
     code, out = run_cmd(["git", "add", "-N", "."], repo, timeout)
     if code != 0:
         raise GateError(f"git add -N falló: {out}")
-    code, diff = run_cmd(["git", "-c", "core.quotepath=off", "diff", "--no-color", "-U0", "-M", base],
+    code, mb = run_cmd(["git", "merge-base", base, "HEAD"], repo, timeout)
+    if code != 0 or not mb.strip():
+        raise GateError(f"git merge-base {base} HEAD falló: {mb}")
+    code, diff = run_cmd(["git", "-c", "core.quotepath=off", "diff", "--no-color", "-U0", "-M", mb.strip()],
                          repo, timeout)
     if code != 0:
         raise GateError(f"git diff contra {base} falló: {diff}")
