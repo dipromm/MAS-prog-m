@@ -12,6 +12,12 @@ Responde con **10 líneas como máximo**, en español, sin saludo ni conclusión
 - Dónde: `fichero:línea` siempre que aparezca en la salida.
 - Si hay varios fallos, uno por línea, el más probable causa raíz primero.
 
+## Lecciones de fase
+
+Si el texto empieza por `## Lecciones de la fase`, no resumes una puerta: condensas el resumen de
+una fase en como máximo 10 viñetas `- ...` (200 caracteres cada una, sin título): qué costó intentos,
+rondas de revisión o reaperturas y cómo evitarlo en los pasos siguientes. Solo hechos del resumen.
+
 Reglas:
 
 - Copia literal los nombres, rutas y mensajes de error; no los parafrasees.

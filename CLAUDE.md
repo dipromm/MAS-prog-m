@@ -25,6 +25,9 @@ por Telegram. Diseño completo: `docs/plan-mas.md` (sección "Estructura").
 
 - `mas/cli.py` — CLI (argparse): `status|next|sync|run|step|pause|resume`
 - `mas/loop.py` — bucle del paso y de la fase (etapas guardadas en `state.db`, se reanuda tras un corte)
+- `mas/lessons.py` — lecciones de fase: al cerrar cada fase el resumidor condensa en `plan/lecciones.md` (hasta 10 líneas) lo que costó intentos o rondas, a partir de `runs/<paso>/log.md` y del historial de `state.db`; el planner las recibe siempre
+- Revisor de planes (`plugin/roles/plan-reviewer.md`, opus, solo lectura): en pasos critical y training compara `plan.md` con la ficha y las restricciones del planner y escribe `plan_review.json` (aprobar o revisar, hasta 5 puntos de 120 caracteres y un texto para `/revisar`); si dice revisar, replanifica sola una vez; el canal enseña veredicto y puntos encima del plan
+- Red caída o sesión sin respuesta (`runner.timeout_s`, 20 min): se corta y se reintenta la etapa sin contar intento (`runner.transient_retries`, espera `runner.retry_wait_s` creciente); después bloquea y avisa. Al reabrir o reintentar un paso, intentos y rondas se archivan en la tabla `step_history` (los informes suman historial y contador actual)
 - `mas/gates.py`, `mas/gitops.py` — puertas (mas-check, Hecho cuando, diff, integridad) y git/PR/CI
 - `mas/security.py` — puertas de secretos, ficheros ignorados y dependencias (`gates.security`; requiere gitleaks, cargo-audit y pip-audit). Python: `pip-audit --path` sobre el site-packages de `paths.target_venv` (no re-resuelve pyproject) y compara con `runs/_baseline/pip-audit.json`, que se renueva al abrir cada fase; un fallo interno de pip-audit se reintenta una vez y bloquea como fallo de herramienta, no como vulnerabilidad
 - `mas/channel.py` — interfaz `Channel` con el usuario (`console` o `telegram` en `config.yaml`); `bin/` — `mas-test`, `mas-check`

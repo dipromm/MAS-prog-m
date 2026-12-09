@@ -20,7 +20,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from mas import gates, policy, questions, security, timeline
+from mas import gates, lessons, policy, questions, security, timeline
 from mas.gitops import GitOpsError, phase_branch, step_branch
 from mas.runner import BudgetExceeded, RunnerError, RunnerNetworkError, RunnerTimeout
 
@@ -79,6 +79,28 @@ def parse_review(text):
     return data["approved"] and not severe, issues
 
 
+PLAN_REVIEW_POINTS, PLAN_REVIEW_CHARS = 5, 120  # puntos del revisor de planes y su largo máximo
+_VERDICTS = ("aprobar", "revisar")
+
+
+def parse_plan_review(text):
+    """{verdict, points, suggested} de plan_review.json. ValueError si no cumple el formato del revisor de planes."""
+    try:
+        data = json.loads(text)
+    except ValueError as e:
+        raise ValueError(f"plan_review.json no es JSON válido: {e}") from None
+    if not isinstance(data, dict) or data.get("verdict") not in _VERDICTS:
+        raise ValueError('plan_review.json debe ser {"verdict": "aprobar"|"revisar", "points": [...], "suggested": ""}')
+    points, suggested = data.get("points", []), data.get("suggested", "")
+    if not isinstance(points, list) or not all(isinstance(p, str) for p in points):
+        raise ValueError("`points` de plan_review.json debe ser una lista de textos")
+    if len(points) > PLAN_REVIEW_POINTS or any(len(p) > PLAN_REVIEW_CHARS for p in points):
+        raise ValueError(f"`points`: como máximo {PLAN_REVIEW_POINTS} puntos de {PLAN_REVIEW_CHARS} caracteres")
+    if not isinstance(suggested, str):
+        raise ValueError("`suggested` de plan_review.json debe ser un texto")
+    return {"verdict": data["verdict"], "points": points, "suggested": suggested.strip()}
+
+
 def _read(path):
     return path.read_text(encoding="utf-8") if path.is_file() else ""
 
@@ -130,6 +152,7 @@ class Loop:
         self.ci_per_step = cfg.get("ci", {}).get("per_step", False)  # False: la CI solo se espera en el PR de fase
         self.gate_timeout = cfg.get("gates", {}).get("timeout_s", gates.TIMEOUT_S)
         self.security = security.settings(cfg)
+        self.lessons_path = self.root / cfg["paths"].get("lessons", "plan/lecciones.md")
         self.pause_flag = self.runs / "pause.flag"
         self.audit_baseline = self.runs / "_baseline" / "pip-audit.json"  # auditoría de main al abrir la fase
         self._reopened = set()  # pasos reabiertos con /revisar mientras esperaban el OK del plan
@@ -359,13 +382,14 @@ class Loop:
                     "Crea un paso nuevo con el cambio.")
         d = self.runs_dir(step)
         d.mkdir(parents=True, exist_ok=True)
-        for name in ("plan.md", "feedback.md", "review.json", "questions.md"):
+        for name in ("plan.md", "feedback.md", "review.json", "questions.md", "plan_review.json"):
             (d / name).unlink(missing_ok=True)
         (d / "plan_feedback.md").write_text(
             f"El usuario ha revisado las decisiones tomadas en este paso y pide cambios: {comment}\n",
             encoding="utf-8", newline="\n")
         self.state.set_status(step_id, "pending")
         self.state.set_stage(step_id, "plan")
+        self.state.set_setting(f"planrev:{step_id}", 0)
         self.state.reset_counters(step_id, "reabierto")
         self._reopened.add(step_id)
         self._note(step, f"reabierto por el usuario: {comment}")
@@ -457,9 +481,60 @@ class Loop:
         """Guarda las decisiones del plan.md (las del planificador y las que añada el implementador)."""
         self.state.replace_decisions(step.id, "planner", decisions_of(_read(self.runs_dir(step) / "plan.md")))
 
+    def _plan_review_file(self, step):
+        return self.runs_dir(step) / "plan_review.json"
+
+    def _plan_review(self, step):
+        """Veredicto del revisor de planes sobre el plan.md actual (rol de solo lectura, opus), o None si no
+        pudo darlo: el usuario es la última palabra, así que un fallo aquí no bloquea el paso."""
+        d, out = self.runs_dir(step), self._plan_review_file(step)
+        if out.is_file():  # pasada anterior (corte tras revisar): se reutiliza
+            try:
+                return parse_plan_review(_read(out))
+            except ValueError:
+                out.unlink(missing_ok=True)
+        before = gates.snapshot(self.target)
+        sections = _read(self.root / self.cfg["paths"].get("plugin", "plugin") / "roles" / "planner.md")
+        m = re.search(r"^## Restricciones del sistema\s*$(.*?)(?=^## |\Z)", sections, re.M | re.S)
+        extra = self._extra(step)
+        extra += f"\n\n## Plan a revisar (runs/{step.id}/plan.md)\n{_read(d / 'plan.md').strip()}"
+        extra += "\n\n## Restricciones del sistema que el planner debía cumplir\n" + (m.group(1).strip() if m else "")
+        _, err = self._call("plan-reviewer", build_card(step, d, extra), step)
+        integrity = gates.check_integrity(self.target, before, "plan-reviewer")
+        if not integrity.ok:
+            self._block(step, integrity.output)
+        if err:
+            self._note(step, f"revisor de plan sin veredicto: {err}")
+            return None
+        try:
+            review = parse_plan_review(_read(out))
+        except ValueError as e:
+            out.unlink(missing_ok=True)
+            self._note(step, f"revisor de plan sin veredicto: {e}")
+            return None
+        self._note(step, f"revisor de plan: {review['verdict']}: " + "; ".join(review["points"]))
+        return review
+
     def _after_plan(self, step):
         self._record_decisions(step)
-        return "approve" if self._cls(step) in NEEDS_OK else "implement"
+        if self._cls(step) not in NEEDS_OK:
+            return "implement"
+        review = self._plan_review(step)
+        key = f"planrev:{step.id}"
+        if review and review["verdict"] == "revisar" and int(self.state.get_setting(key, 0)) < 1:
+            # el revisor pide cambios: el planner replanifica solo, una vez, con lo sugerido
+            self.state.set_setting(key, 1)
+            d = self.runs_dir(step)
+            what = review["suggested"] or "; ".join(review["points"]) or "revisa el plan"
+            (d / "plan_feedback.md").write_text(
+                "El revisor de planes pide cambios antes de enseñar el plan al usuario: "
+                + what + "\n" + "".join(f"- {p}\n" for p in review["points"]), encoding="utf-8", newline="\n")
+            self._note(step, f"el revisor de plan pide cambios: se replanifica una vez: {what}")
+            self.state.add_decision(step.id, "loop", f"El revisor de plan pidió cambios y se replanificó: {what}"[:300])
+            (d / "plan.md").unlink(missing_ok=True)
+            self._plan_review_file(step).unlink(missing_ok=True)
+            return "plan"
+        return "approve"
 
     def _stage_plan(self, step):
         d = self.runs_dir(step)
@@ -469,11 +544,16 @@ class Loop:
         if self._plan_problem(step) is None:  # plan válido de una pasada anterior (corte tras planificar)
             return self._after_plan(step)
         (d / "plan.md").unlink(missing_ok=True)
+        self._plan_review_file(step).unlink(missing_ok=True)  # el veredicto era de otro plan
         before = gates.snapshot(self.target)
-        card = build_card(step, d, self._extra(
+        extra = self._extra(
             step, ("answer.md", "Respuestas del usuario"),
             ("question_errors.md", "Tu pregunta anterior no es válida"),
-            ("plan_feedback.md", "Por qué se rechazó el plan anterior")))
+            ("plan_feedback.md", "Por qué se rechazó el plan anterior"))
+        learned = lessons.body(self.lessons_path)
+        if learned:
+            extra += "\n\n## Lecciones de fases anteriores (qué costó intentos o rondas; no lo repitas)\n" + learned
+        card = build_card(step, d, extra)
         _, err = self._call("planner", card, step)
         if err:
             return self._fail(step, "plan", err, "plan_feedback.md")
@@ -492,7 +572,18 @@ class Loop:
 
     def _stage_approve(self, step):
         self._reopened.discard(step.id)
-        ok = self.channel.approve(step.id, _read(self.runs_dir(step) / "plan.md"))
+        review = None
+        if self._plan_review_file(step).is_file():
+            try:
+                review = parse_plan_review(_read(self._plan_review_file(step)))
+            except ValueError:
+                review = None
+        ok = self.channel.approve(step.id, _read(self.runs_dir(step) / "plan.md"), review)
+        if isinstance(ok, tuple) and ok[0] == "revise":  # «Revisar con lo sugerido» / «con mi texto»
+            text = ok[1] or (review or {}).get("suggested") or "revisa el plan"
+            self.reopen(step.id, text)
+            self._reopened.discard(step.id)
+            return "plan"
         if step.id in self._reopened:  # /revisar durante la espera: el plan ya no vale, se replanifica y se pide OK de nuevo
             self._reopened.discard(step.id)
             return "plan"
@@ -783,6 +874,27 @@ class Loop:
                 body += f"\n## {s.id}\n\n{notes}\n"
         return body
 
+    def _write_lessons(self, phase, steps):
+        """Al cerrar la fase: el resumidor condensa lo que costó intentos o rondas en plan/lecciones.md (hasta
+        10 líneas). Nunca bloquea: sin respuesta del resumidor se usa el resumen mecánico recortado."""
+        if lessons.has_phase(lessons.read(self.lessons_path), phase):  # ya escritas (reanudación)
+            return
+        done = [s for s in steps if self._status(s.id) == "done"] or steps
+        digest = lessons.digest(steps, self.state, self.runs)
+        lines = []
+        try:
+            res = self.runner.run("summarizer", lessons.prompt(phase, digest), done[-1].id,
+                                  budget_usd=max(self.step_usd - self.state.get(done[-1].id).cost, 0.5))
+            self.state.add_cost(done[-1].id, res.cost)
+            if res.ok:
+                lines = lessons.parse_lines(res.text)
+        except (BudgetExceeded, RunnerError):
+            pass
+        if not lines:
+            lines = lessons.fallback_lines(steps, self.state, self.runs)
+        lessons.write(self.lessons_path, phase, lines, f"{datetime.now():%Y-%m-%d}")
+        self._note(done[-1], f"lecciones de {phase} escritas en {self.lessons_path.name}")
+
     def _finish_phase(self, phase, steps):
         branch = phase_branch(phase)
         try:
@@ -790,6 +902,7 @@ class Loop:
                 return DONE
             status = (self.state.phase(phase) or ("open", ""))[0]
             if status == "open":
+                self._write_lessons(phase, steps)
                 self.ops.push(branch)
                 url = self.ops.open_pr(phase, f"{phase}: {steps[0].phase_title}", self._pr_body(steps))
                 self.state.set_phase(phase, "pr", url)

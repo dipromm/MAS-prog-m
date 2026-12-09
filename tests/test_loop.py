@@ -11,6 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 from fake_gh import FakeGh
+from mas import loop as loop_mod
 from mas import timeline
 from mas.gates import Gate
 from mas.channel import Channel
@@ -64,6 +65,12 @@ def write_action(path, text):
 PLANNER_OK = {"actions": [write_action("{runs}/plan.md", PLAN_OK)], "text": "plan"}
 IMPL_OK = {"actions": [write_action("mod_{step}.py", "X = 1\n"),
                        write_action("tests/test_{step}.py", GOOD_TEST)], "text": "hecho"}
+def plan_review(verdict="aprobar", points=(), suggested=""):
+    return {"actions": [write_action("{runs}/plan_review.json", json.dumps(
+        {"verdict": verdict, "points": list(points), "suggested": suggested}))]}
+
+
+PLAN_REVIEW_OK = plan_review()
 REVIEW_OK = {"actions": [write_action("{runs}/review.json", json.dumps({"approved": True, "issues": []}))]}
 
 
@@ -97,6 +104,7 @@ class Crash(BaseException):
 class ScriptChannel(Channel):
     def __init__(self):
         self.notes, self.asked, self.approvals, self.manual_calls = [], [], [], []
+        self.reviews = []  # review que recibió cada approve
         self.answers, self.approve_with, self.manual_with = [], [True], [True]
         self.on_manual, self.on_approve, self.on_decide = None, None, None
         self.pumps, self.on_pump = 0, None
@@ -124,8 +132,9 @@ class ScriptChannel(Channel):
         self.asked.append((step_id, question, options))
         return self.answers.pop(0) if self.answers else "A"
 
-    def approve(self, step_id, text):
+    def approve(self, step_id, text, review=None):
         self.approvals.append((step_id, text))
+        self.reviews.append(review)
         if self.on_approve:
             self.on_approve(len(self.approvals))
         return self.approve_with.pop(0) if len(self.approve_with) > 1 else self.approve_with[0]
@@ -175,8 +184,10 @@ def world(tmp_path, monkeypatch, request):
     monkeypatch.setenv("FAKE_CLAUDE_SCENARIO", str(tmp_path / "scenario.json"))
     cfg = {
         "paths": {"target": str(target), "ledger": "ledger.csv", "plugin": "plugin", "runs": "runs"},
-        "models": {"planner": "opus", "implementer": "sonnet", "reviewer": "opus", "summarizer": "haiku"},
-        "tools": {"planner": ["Read"], "implementer": ["Read"], "reviewer": ["Read"], "summarizer": ["Read"]},
+        "models": {"planner": "opus", "implementer": "sonnet", "reviewer": "opus", "summarizer": "haiku",
+                   "plan-reviewer": "opus"},
+        "tools": {"planner": ["Read"], "implementer": ["Read"], "reviewer": ["Read"], "summarizer": ["Read"],
+                  "plan-reviewer": ["Read"]},
         "budgets": {"step_usd": 5.0, "phase_usd": 50.0, "max_turns": 40, "max_attempts": 3},
         "runner": {"timeout_s": 60, "max_limit_waits": 1},
         "loop": {"max_fixes": 2, "max_ci_failures": 3, "merge_poll_s": 1},
@@ -191,6 +202,7 @@ def world(tmp_path, monkeypatch, request):
 
     def scenario(**roles):
         base = {"planner": [PLANNER_OK], "implementer": [IMPL_OK], "reviewer": [REVIEW_OK],
+                "plan-reviewer": [PLAN_REVIEW_OK],
                 "summarizer": [{"mode": "ok", "text": "RESUMEN: test_roto falla"}]}
         base.update(roles)
         (tmp_path / "scenario.json").write_text(json.dumps(base), encoding="utf-8")
@@ -1405,3 +1417,150 @@ def test_pr_body_includes_the_notes_a_step_leaves_for_the_pr(world):
     world.state.set_status("F1-2", "done")
     body = loop._pr_body(loop.steps)
     assert "## F1-2" in body and "Issues cerrados: uno." in body
+
+
+# ---------- revisor de planes (critical y training) ----------
+
+def test_parse_plan_review_accepts_the_contract():
+    got = loop_mod.parse_plan_review(json.dumps({"verdict": "revisar", "points": ["a", "b"], "suggested": "haz x"}))
+    assert got == {"verdict": "revisar", "points": ["a", "b"], "suggested": "haz x"}
+    assert loop_mod.parse_plan_review('{"verdict": "aprobar", "points": [], "suggested": ""}')["verdict"] == "aprobar"
+
+
+@pytest.mark.parametrize("bad", [
+    "no es json", "[]", '{"verdict": "quizá", "points": [], "suggested": ""}',
+    '{"verdict": "revisar", "points": "uno", "suggested": ""}',
+    '{"verdict": "revisar", "points": ["1","2","3","4","5","6"], "suggested": ""}',  # más de 5
+    '{"verdict": "revisar", "points": ["' + "x" * 121 + '"], "suggested": ""}',  # más de 120 caracteres
+    '{"verdict": "revisar", "points": [1], "suggested": ""}',
+    '{"verdict": "revisar", "points": [], "suggested": 3}',
+])
+def test_parse_plan_review_rejects_bad_files(bad):
+    with pytest.raises(ValueError):
+        loop_mod.parse_plan_review(bad)
+
+
+def test_critical_step_gets_a_plan_review_before_the_ok(world):
+    world.classes = {"F1-1": "critical"}
+    world.scenario(**{"plan-reviewer": [plan_review("aprobar", ["Todo cuadra con la ficha."])]})
+    assert world.loop(THREE[:1]).run() == "done"
+    assert world.roles() == ["planner", "plan-reviewer", "implementer", "reviewer"]
+    review = world.channel.reviews[0]
+    assert review["verdict"] == "aprobar" and review["points"] == ["Todo cuadra con la ficha."]
+    stdin = world.calls()[1]["stdin"]  # el revisor ve el plan, la ficha y las restricciones del sistema
+    assert "## Comprobación" in stdin and "Restricciones del sistema" in stdin and "gh" in stdin
+
+
+def test_training_step_also_gets_a_plan_review(world):
+    world.classes = {"F1-1": "training"}
+    assert world.loop(THREE[:1]).run() == "done"
+    assert "plan-reviewer" in world.roles()
+
+
+def test_auto_step_has_no_plan_review(world):
+    assert world.loop(THREE[:1]).run() == "done"
+    assert "plan-reviewer" not in world.roles() and world.channel.reviews == []
+
+
+def test_plan_reviewer_that_says_revisar_replans_once_by_itself(world):
+    world.classes = {"F1-1": "critical"}
+    world.scenario(**{"plan-reviewer": [plan_review("revisar", ["Falta cubrir el caso vacío"], "Añade un test del caso vacío"),
+                                        plan_review("aprobar", ["Ahora sí"])]})
+    assert world.loop(THREE[:1]).run() == "done"
+    assert world.roles() == ["planner", "plan-reviewer", "planner", "plan-reviewer", "implementer", "reviewer"]
+    assert "Añade un test del caso vacío" in world.calls()[2]["stdin"]  # el planner recibe lo sugerido
+    assert len(world.channel.approvals) == 1 and world.channel.reviews[0]["verdict"] == "aprobar"
+    assert world.state.get("F1-1").attempts == 0  # replanificar por el revisor no es un fallo
+
+
+def test_plan_reviewer_only_replans_once_then_the_user_sees_the_verdict(world):
+    world.classes = {"F1-1": "critical"}
+    world.scenario(**{"plan-reviewer": [plan_review("revisar", ["Sigue sin cubrir X"], "Cubre X")]})
+    assert world.loop(THREE[:1]).run() == "done"
+    assert world.roles().count("planner") == 2  # una sola replanificación automática
+    assert world.channel.reviews[0]["verdict"] == "revisar" and world.channel.reviews[0]["points"] == ["Sigue sin cubrir X"]
+
+
+def test_invalid_plan_review_does_not_block_the_step(world):
+    world.classes = {"F1-1": "critical"}
+    world.scenario(**{"plan-reviewer": [{"actions": [write_action("{runs}/plan_review.json", "basura")]}]})
+    assert world.loop(THREE[:1]).run() == "done"
+    assert world.channel.reviews == [None]  # el usuario decide sin veredicto
+    assert "revisor de plan" in (world.root / "runs" / "F1-1" / "log.md").read_text(encoding="utf-8")
+
+
+def test_failing_plan_reviewer_session_does_not_block_the_step(world):
+    world.classes = {"F1-1": "critical"}
+    world.scenario(**{"plan-reviewer": [{"mode": "error", "text": "se rompió"}]})
+    assert world.loop(THREE[:1]).run() == "done"
+    assert world.channel.reviews == [None]
+
+
+def test_plan_reviewer_touching_the_repo_blocks(world):
+    world.classes = {"F1-1": "critical"}
+    world.scenario(**{"plan-reviewer": [{"actions": [write_action("intruso.py", "X = 1\n")]}]})
+    assert world.loop(THREE[:1]).run() == "blocked"
+    assert "implementer" not in world.roles()
+
+
+def test_revise_with_suggested_text_from_the_channel_goes_back_to_plan(world):
+    world.classes = {"F1-1": "critical"}
+    world.scenario(**{"plan-reviewer": [plan_review("aprobar", ["ok"], "Usa un diccionario")]})
+    world.channel.approve_with = [("revise", "Usa un diccionario"), True]
+    loop = world.loop(THREE[:1])
+    assert loop.run() == "done"
+    assert world.roles().count("planner") == 2
+    assert "Usa un diccionario" in world.calls()[2]["stdin"]  # 2.º planner
+    assert len(world.channel.approvals) == 2  # vuelve a pedir OK con el plan nuevo
+    assert any("Usa un diccionario" in t for _, _, t, _ in world.state.decisions_between(
+        datetime(2000, 1, 1), datetime(2100, 1, 1)))
+
+
+def test_plan_review_is_cleared_when_the_user_reopens_the_step(world):
+    world.classes = {"F1-1": "critical"}
+    loop = world.loop(THREE[:1])
+    assert loop.run_step("F1-1") == "done"
+    assert (world.root / "runs" / "F1-1" / "plan_review.json").is_file()
+    loop.reopen("F1-1", "otra cosa")
+    assert not (world.root / "runs" / "F1-1" / "plan_review.json").exists()
+
+
+# ---------- lecciones de fase ----------
+
+def test_closing_a_phase_writes_its_lessons_with_the_summarizer(world):
+    world.scenario(summarizer=[{"mode": "ok", "text": "- El revisor pidió cambios en F1-1\n- Añade tests del caso vacío\nsuelto"}])
+    world.state.add("F1-1")
+    world.state.add_attempt("F1-1")  # algo costó trabajo
+    assert world.loop(THREE[:1]).run() == "done"
+    text = (world.root / "plan" / "lecciones.md").read_text(encoding="utf-8")
+    assert "## F1 (" in text and "- El revisor pidió cambios en F1-1" in text and "suelto" not in text
+    card = [c for c in world.calls() if c["env"]["MAS_ROLE"] == "summarizer"][-1]["stdin"]
+    assert "Lecciones de la fase F1" in card and "F1-1" in card  # recibe el resumen mecánico de la fase
+
+
+def test_lessons_fall_back_to_the_digest_when_the_summarizer_fails(world):
+    world.scenario(summarizer=[{"mode": "error", "text": "roto"}])
+    assert world.loop(THREE[:1]).run() == "done"
+    text = (world.root / "plan" / "lecciones.md").read_text(encoding="utf-8")
+    assert "## F1 (" in text and "- " in text  # nunca se queda sin lecciones ni bloquea la fase
+
+
+def test_lessons_are_not_written_twice_when_the_phase_resumes(world):
+    loop = world.loop(THREE[:1])
+    assert loop.run() == "done"
+    n = len([c for c in world.calls() if c["env"]["MAS_ROLE"] == "summarizer"])
+    assert loop.run() == "done"
+    assert len([c for c in world.calls() if c["env"]["MAS_ROLE"] == "summarizer"]) == n
+    assert (world.root / "plan" / "lecciones.md").read_text(encoding="utf-8").count("## F1 (") == 1
+
+
+def test_planner_always_reads_the_lessons(world):
+    (world.root / "plan").mkdir()
+    (world.root / "plan" / "lecciones.md").write_text(
+        "# Lecciones de fases anteriores\n\nintro\n\n## F0 (2026-12-01)\n- No pongas gh en Comprobación\n",
+        encoding="utf-8", newline="\n")
+    assert world.loop(THREE[:1]).run_step("F1-1") == "done"
+    planner = [c for c in world.calls() if c["env"]["MAS_ROLE"] == "planner"][0]["stdin"]
+    assert "Lecciones de fases anteriores" in planner and "No pongas gh en Comprobación" in planner
+    impl = [c for c in world.calls() if c["env"]["MAS_ROLE"] == "implementer"][0]["stdin"]
+    assert "No pongas gh en Comprobación" not in impl  # es del planner

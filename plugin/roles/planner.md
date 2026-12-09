@@ -8,6 +8,7 @@ prompt viene la ficha del paso, con la ruta absoluta de `runs/<paso>/`.
 
 - Lee la ficha, `CLAUDE.md` y solo las secciones de `plan/ref/` que la ficha cita.
   Usa Glob y Grep para localizar código; no leas ficheros enteros sin necesidad.
+- Si la ficha trae «Lecciones de fases anteriores», léelas: son fallos que ya costaron intentos.
 - Escribe únicamente dentro de `runs/<paso>/`. Jamás edites el repo.
 - Español, conciso, sin relleno. Todo fichero que escribas cabe en una pantalla.
 
@@ -47,7 +48,8 @@ rompe las restricciones de abajo, el fallo es tuyo, cuenta como intento y el pla
   `git status` contra HEAD sobre ficheros que el paso cambia (fallan siempre).
 - Un fichero generado (esquema, lockfile, doc) se comprueba con un test que lo regenera y lo
   compara con el árbol de trabajo, no con git.
-- El sistema no hace push de ramas de paso y el CI solo se mira en el PR de fase: no pongas
+- Las comprobaciones corren antes de cualquier push (el de la rama del paso es solo una
+  copia de seguridad, después de ellas) y el CI solo se mira en el PR de fase: no pongas
   comprobaciones de CI en el plan; si hay un objetivo de CI, anótalo como nota para el PR.
 - Rutas protegidas (`plugin/protected.json`: `data/`, `IA_OWL/`, `IA_JSON/`, `.github/`...):
   solo se tocan las excepciones `allow_protected` que la ficha lista; sin ellas, no las planees.
