@@ -33,8 +33,10 @@ class Channel:
         answer = self.ask(step_id, short, [(o.key, o.text) for o in questions.ordered(q)])
         return (answer, "user") if answer else (None, None)
 
-    def approve(self, step_id, text):
-        """Enseña `text` (el plan) y espera el OK. True si lo da, False si no."""
+    def approve(self, step_id, text, review=None):
+        """Enseña `text` (el plan) y espera el OK. True si lo da, False si no, o ("revise", comentario) si pide
+        revisarlo (el bucle reabre el paso con ese comentario). `review` es el veredicto del revisor de planes
+        ({verdict, points, suggested}) o None."""
         raise NotImplementedError
 
     def wait_manual(self, step_id):
@@ -78,7 +80,9 @@ class ConsoleChannel(Channel):
             if not answer:
                 return None
 
-    def approve(self, step_id, text):
+    def approve(self, step_id, text, review=None):
+        if review:
+            self._print(f"[revisor de plan {step_id}] {review['verdict']}: " + "; ".join(review["points"]))
         self._print(f"[OK {step_id}] plan:\n{text}")
         return self._input("¿Lo apruebas? (s/n): ").strip().lower() in ("s", "si", "sí", "y", "yes")
 

@@ -866,10 +866,15 @@ class TelegramChannel(Channel):
             return q.recommended, "default"
         return value, ("text" if kind == "text" else "user")
 
-    def approve(self, step_id, text):
+    def approve(self, step_id, text, review=None):
         qid = self.inbox.next_qid()
-        since = self._ask_message(f"{step_id} · plan para aprobar\n{text}",
-                                  [("OK", "OK, adelante"), ("NO", "Rechazar")], qid)
+        head = f"{step_id} · plan para aprobar\n"
+        if review:  # veredicto del revisor de planes, encima del plan
+            head += f"Revisor de plan: {review['verdict']}\n" + "".join(f"- {p}\n" for p in review["points"]) + "\n"
+            buttons = [("OK", "Aprobar"), ("SUG", "Revisar con lo sugerido"), ("OWN", "Revisar con mi texto")]
+        else:
+            buttons = [("OK", "OK, adelante"), ("NO", "Rechazar")]
+        since = self._ask_message(head + text, buttons, qid)
 
         def on_text(t):
             low = t.strip().lower()
@@ -882,6 +887,14 @@ class TelegramChannel(Channel):
         kind, value = result
         if kind == "done":
             return False
+        if kind == "callback" and value == "SUG":
+            return "revise", (review or {}).get("suggested", "")
+        if kind == "callback" and value == "OWN":
+            self._reply("Escribe qué quieres cambiar en el plan (se lo paso al planificador).")
+            own = self._wait(qid, self.inbox.last_id(), on_text=lambda t: t if t.strip() else None, done=reopened)
+            if own is None or own[0] != "text":
+                return False
+            return "revise", own[1].strip()
         return value if kind == "text" else value == "OK"
 
     def wait_manual(self, step_id):

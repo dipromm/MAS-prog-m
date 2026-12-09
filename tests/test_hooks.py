@@ -357,3 +357,10 @@ def test_protect_cli_reads_the_allowance_from_the_environment(runs):
     assert run_hook("protect", payload, env=env).returncode == 2
     env["MAS_ALLOW_PROTECTED"] = "IA_OWL/,IA_JSON/"
     assert run_hook("protect", payload, env=env).returncode == 0
+
+
+def test_protect_plan_reviewer_only_writes_inside_its_runs_folder(runs):
+    protect = load("protect")
+    inside = str(runs / "F3-3" / "plan_review.json")
+    assert protect.check_path(inside, cwd=str(runs), role="plan-reviewer", step="F3-3", runs_root=runs) is None
+    assert protect.check_path("src/x.py", cwd=str(runs), role="plan-reviewer", step="F3-3", runs_root=runs)

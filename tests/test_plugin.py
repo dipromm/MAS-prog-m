@@ -8,7 +8,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
 PLUGIN = ROOT / "plugin"
-ROLES = ["planner", "implementer", "reviewer", "summarizer"]
+ROLES = ["planner", "implementer", "reviewer", "summarizer", "plan-reviewer"]
 
 
 def test_manifest_names_plugin_mas():
@@ -109,7 +109,7 @@ def test_planner_has_system_restrictions_section():
     assert "## Restricciones del sistema" in text
     sec = text.split("## Restricciones del sistema", 1)[1].split("\n## ", 1)[0]
     for needle in ("gh", "git push", "git fetch", "curl", "wget", "red", "deterministas", "git diff --exit-code",
-                   "git status", "antes del commit", "regenera", "no hace push", "PR de fase", "allow_protected"):
+                   "git status", "antes del commit", "regenera", "antes de cualquier push", "copia de seguridad", "PR de fase", "allow_protected"):
         assert needle in sec, needle
 
 
@@ -167,3 +167,12 @@ def test_planner_cannot_take_a_scope_change_as_a_decision():
 
 def test_planner_limits_each_decision_to_120_characters():
     assert "120 caracteres" in read("plugin", "roles", "planner.md")
+
+
+def test_plan_reviewer_role_defines_the_verdict_file():
+    text = (PLUGIN / "roles" / "plan-reviewer.md").read_text(encoding="utf-8")
+    for needle in ("plan_review.json", "aprobar", "revisar", "verdict", "points", "suggested", "120", "5"):
+        assert needle in text, needle
+    cfg = yaml.safe_load((ROOT / "config.yaml").read_text(encoding="utf-8"))
+    assert cfg["models"]["plan-reviewer"] == "opus"
+    assert "Write" in cfg["tools"]["plan-reviewer"] and not {"Edit", "Bash"} & set(cfg["tools"]["plan-reviewer"])

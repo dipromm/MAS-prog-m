@@ -1075,3 +1075,46 @@ def test_stop_while_a_question_waits_returns_none(w):
 
 def test_telegram_channel_declares_that_it_listens(w):
     assert w.chan.listens is True
+
+
+# ---------- revisor de planes: veredicto encima del plan y tres botones ----------
+
+REVIEW = {"verdict": "revisar", "points": ["Falta el caso vacío", "La comprobación usa red"],
+          "suggested": "Añade el caso vacío y quita gh"}
+
+
+def test_approve_with_review_puts_verdict_and_points_above_the_plan_with_three_buttons(w):
+    w.script.append(lambda: press(w, "Aprobar"))
+    assert w.chan.approve("F3-3", "## Tests\n- uno", REVIEW) is True
+    sent = w.fake.calls("sendMessage")[0]
+    text = sent["text"]
+    assert text.index("revisar") < text.index("## Tests")  # el veredicto va encima del plan
+    assert "Falta el caso vacío" in text and "La comprobación usa red" in text
+    labels = [b["text"] for row in sent["reply_markup"]["inline_keyboard"] for b in row]
+    assert labels == ["Aprobar", "Revisar con lo sugerido", "Revisar con mi texto"]
+
+
+def test_approve_revisar_con_lo_sugerido_returns_the_suggested_text(w):
+    w.script.append(lambda: press(w, "Revisar con lo sugerido"))
+    assert w.chan.approve("F3-3", "plan", REVIEW) == ("revise", "Añade el caso vacío y quita gh")
+
+
+def test_approve_revisar_con_mi_texto_asks_for_the_comment_and_returns_it(w):
+    w.script.append(lambda: press(w, "Revisar con mi texto"))
+    w.script.append(lambda: (w.fake.add_message("Mejor sin la tabla nueva"), w.poller.poll_once()))
+    assert w.chan.approve("F3-3", "plan", REVIEW) == ("revise", "Mejor sin la tabla nueva")
+    assert any("Escribe" in t for t in w.fake.sent_texts()[1:])  # pide el texto
+
+
+def test_approve_with_review_still_accepts_yes_and_no_as_text(w):
+    w.script.append(lambda: (w.fake.add_message("ok"), w.poller.poll_once()))
+    assert w.chan.approve("F3-3", "plan", REVIEW) is True
+    w.script.append(lambda: (w.fake.add_message("no"), w.poller.poll_once()))
+    assert w.chan.approve("F3-3", "plan", REVIEW) is False
+
+
+def test_approve_without_review_keeps_the_old_buttons(w):
+    w.script.append(lambda: press(w, "OK"))
+    assert w.chan.approve("F2-2", "plan") is True
+    labels = [b["text"] for row in w.fake.calls("sendMessage")[0]["reply_markup"]["inline_keyboard"] for b in row]
+    assert not any("Revisar" in l for l in labels)

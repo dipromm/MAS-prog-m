@@ -312,7 +312,7 @@ def run_done(repo, hecho_cuando, plan=None, timeout=TIMEOUT_S):
 
 # ---------- integridad tras roles de solo lectura ----------
 
-READ_ONLY_ROLES = {"planner", "reviewer", "summarizer"}
+READ_ONLY_ROLES = {"planner", "reviewer", "summarizer", "plan-reviewer"}
 IGNORED_DIR = "runs"  # lo único que puede aparecer en el árbol tras un rol de solo lectura
 
 

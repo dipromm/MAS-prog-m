@@ -11,12 +11,14 @@ paths:
   runs: runs-sandbox                # runs/<paso>/ (plan.md, review.json...) y runs/pause.flag
   ledger: ledger-sandbox.csv
   plugin: plugin
+  lessons: runs-lecciones.md    # no toca plan/lecciones.md real
   protected: plugin/protected.json   # única lista de rutas protegidas (protect.py y gates.py)
 models:
   planner: opus
   reviewer: opus
   implementer: sonnet
   summarizer: haiku
+  plan-reviewer: opus        # revisa el plan de los pasos critical y training antes de enseñarlo
 budgets:
   step_usd: 3.0
   phase_usd: 50.0
@@ -41,6 +43,7 @@ tools:                      # --allowedTools por rol
   implementer: [Read, Glob, Grep, Edit, Write, Bash]
   reviewer: [Read, Glob, Grep, Write, "Bash(git diff:*)", "Bash(git log:*)", "Bash(git show:*)"]
   summarizer: [Read]
+  plan-reviewer: [Read, Glob, Grep, Write]   # Write: solo runs/<paso>/plan_review.json
 loop:
   max_fixes: 2              # rondas de cambios del revisor
   extra_fixes: 2            # rondas extra automáticas si aún quedan fallos medium o high; después te pregunta

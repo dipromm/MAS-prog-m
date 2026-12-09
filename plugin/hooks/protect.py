@@ -13,7 +13,7 @@ from pathlib import Path
 PLUGIN = Path(__file__).resolve().parent.parent
 PROTECTED_FILE = PLUGIN / "protected.json"  # única fuente: la lee también mas/gates.py
 RUNS = PLUGIN.parent / "runs"
-WRITE_ONLY_RUNS = {"planner", "reviewer", "summarizer"}  # roles que solo escriben en runs/<paso>/
+WRITE_ONLY_RUNS = {"planner", "reviewer", "summarizer", "plan-reviewer"}  # roles que solo escriben en runs/<paso>/
 STEP_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 
 

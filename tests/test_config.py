@@ -5,12 +5,12 @@ import yaml
 from mas.cli import ROOT
 
 EXPECTED = {
-    "paths": ["root", "target", "target_venv", "db", "env", "runs", "ledger", "plugin", "protected"],
-    "models": ["planner", "reviewer", "implementer", "summarizer"],
+    "paths": ["root", "target", "target_venv", "db", "env", "runs", "ledger", "plugin", "lessons", "protected"],
+    "models": ["planner", "reviewer", "implementer", "summarizer", "plan-reviewer"],
     "budgets": ["step_usd", "phase_usd", "max_turns", "max_attempts"],
     "telegram": ["poll_interval_s", "long_poll_s", "lock_lease_s", "api_base"],
     "runner": ["claude", "timeout_s", "limit_margin_s", "limit_fallback_s", "max_limit_waits"],
-    "tools": ["planner", "implementer", "reviewer", "summarizer"],
+    "tools": ["planner", "implementer", "reviewer", "summarizer", "plan-reviewer"],
     "loop": ["max_fixes", "extra_fixes", "max_ci_failures", "merge_poll_s"],
     "questions": ["default_after_min"],
     "summary": ["at"],
@@ -62,7 +62,7 @@ def test_ensayo_config_has_the_same_keys_and_is_isolated_from_the_real_one(cfg):
         {s: set(v) for s, v in cfg.items() if isinstance(v, dict)}
     assert ens["paths"]["target"] == "~/magic-ensayo" and ens["ci"]["enabled"] is False
     assert ens["budgets"]["step_usd"] == 3.0
-    for k in ("db", "runs", "ledger"):  # el ensayo no mezcla estado ni ledger con los reales
+    for k in ("db", "runs", "ledger", "lessons"):  # el ensayo no mezcla estado ni ledger con los reales
         assert ens["paths"][k] != cfg["paths"][k]
     assert ens["git"]["remote"] != "origin"  # no empuja a GitHub
 
