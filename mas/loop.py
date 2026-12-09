@@ -121,6 +121,7 @@ class Loop:
         self.gate_timeout = cfg.get("gates", {}).get("timeout_s", gates.TIMEOUT_S)
         self.security = security.settings(cfg)
         self.pause_flag = self.runs / "pause.flag"
+        self._reopened = set()  # pasos reabiertos con /revisar mientras esperaban el OK del plan
 
     # ---------- utilidades ----------
 
@@ -337,9 +338,14 @@ class Loop:
         self.state.set_status(step_id, "pending")
         self.state.set_stage(step_id, "plan")
         self.state.reset_counters(step_id)
+        self._reopened.add(step_id)
         self._note(step, f"reabierto por el usuario: {comment}")
         self.state.add_decision(step_id, "usuario", f"Reabierto por el usuario: {comment}"[:300])
         return f"{step_id} reabierto: vuelve a planificar con tu comentario."
+
+    def was_reopened(self, step_id):
+        """¿Se reabrió el paso con /revisar desde que empezó la etapa approve? El canal lo usa para dejar de esperar el OK."""
+        return step_id in self._reopened
 
     def retry(self, step_id=None):
         """Devuelve a la cola los pasos bloqueados o fallidos (conservan etapa y coste)."""
@@ -453,7 +459,12 @@ class Loop:
         return self._after_plan(step)
 
     def _stage_approve(self, step):
-        if not self.channel.approve(step.id, _read(self.runs_dir(step) / "plan.md")):
+        self._reopened.discard(step.id)
+        ok = self.channel.approve(step.id, _read(self.runs_dir(step) / "plan.md"))
+        if step.id in self._reopened:  # /revisar durante la espera: el plan ya no vale, se replanifica y se pide OK de nuevo
+            self._reopened.discard(step.id)
+            return "plan"
+        if not ok:
             self._block(step, "el plan no recibió tu OK")
         return "implement"
 

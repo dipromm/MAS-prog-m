@@ -869,10 +869,14 @@ class TelegramChannel(Channel):
         def on_text(t):
             low = t.strip().lower()
             return True if low in YES else False if low in NO else None
-        result = self._wait(qid, since, on_text)
+        def reopened():  # /revisar durante la espera: el bucle replanifica, el plan que se enseñó ya no vale
+            return getattr(self.ctl, "was_reopened", lambda s: False)(step_id)
+        result = self._wait(qid, since, on_text, done=reopened)
         if result is None:
             return False
         kind, value = result
+        if kind == "done":
+            return False
         return value if kind == "text" else value == "OK"
 
     def wait_manual(self, step_id):

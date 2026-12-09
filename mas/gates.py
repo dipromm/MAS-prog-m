@@ -10,6 +10,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
@@ -311,6 +312,7 @@ IGNORED_DIR = "runs"  # lo único que puede aparecer en el árbol tras un rol de
 class Snapshot:
     branch: str
     head: str
+    tree: str = ""  # árbol de git del working tree entero (cambios sin commit y ficheros nuevos incluidos)
 
 
 def _git_out(repo, *args):
@@ -320,14 +322,34 @@ def _git_out(repo, *args):
     return out
 
 
+def _worktree_tree(repo):
+    """Hash del árbol con el contenido actual del working tree, sin tocar el índice real
+    (índice temporal + write-tree). Respeta .gitignore."""
+    fd, tmp = tempfile.mkstemp(prefix="mas-index-")
+    os.close(fd)
+    os.unlink(tmp)  # git crea el índice desde cero
+    env = {**os.environ, "GIT_INDEX_FILE": tmp}
+    try:
+        for args in (["add", "-A"], ["write-tree"]):
+            r = subprocess.run(["git", *args], cwd=repo, env=env, capture_output=True, text=True,
+                               encoding="utf-8", errors="replace", timeout=60)
+            if r.returncode != 0:
+                raise GateError(f"git {' '.join(args)} falló: {r.stderr.strip()}")
+        return r.stdout.strip()
+    finally:
+        Path(tmp).unlink(missing_ok=True)
+
+
 def snapshot(repo):
-    """Rama y HEAD actuales, para comparar tras un rol de solo lectura."""
+    """Rama, HEAD y contenido del working tree, para comparar tras un rol de solo lectura."""
     return Snapshot(_git_out(repo, "rev-parse", "--abbrev-ref", "HEAD").strip(),
-                    _git_out(repo, "rev-parse", "HEAD").strip())
+                    _git_out(repo, "rev-parse", "HEAD").strip(), _worktree_tree(repo))
 
 
 def check_integrity(repo, before, role):
-    """Tras planner, reviewer o summarizer: mismo HEAD y rama, árbol limpio salvo runs/."""
+    """Tras planner, reviewer o summarizer: mismo HEAD y rama y el working tree igual que en `before`
+    (salvo runs/). Si el árbol ya traía cambios sin commit —el planner vuelve a ejecutarse con el trabajo
+    del implementador en el árbol— solo cuenta lo que el rol cambia encima."""
     if role not in READ_ONLY_ROLES:
         return Gate("integridad", True, f"el rol {role} puede escribir", skipped=True)
     now = snapshot(repo)
@@ -336,12 +358,13 @@ def check_integrity(repo, before, role):
         problems.append(f"cambió la rama: {before.branch} -> {now.branch}")
     if now.head != before.head:
         problems.append(f"cambió HEAD: {before.head[:8]} -> {now.head[:8]}")
-    status = _git_out(repo, "status", "--porcelain", "-uall")
-    for line in status.splitlines():
-        # run_cmd recorta la salida: la primera línea puede perder el espacio inicial de " M x".
-        path = line.strip().split(None, 1)[-1].split(" -> ")[-1].strip('"').replace("\\", "/")
-        if not path.startswith(IGNORED_DIR + "/"):
-            problems.append(f"árbol modificado: {line.strip()}")
+    if before.tree and now.tree != before.tree:
+        diff = _git_out(repo, "diff-tree", "-r", "--name-status", "--no-renames", before.tree, now.tree)
+        for line in diff.splitlines():
+            status, _, path = line.partition("\t")
+            path = path.strip().strip('"').replace("\\", "/")
+            if path and not path.startswith(IGNORED_DIR + "/"):
+                problems.append(f"árbol modificado: {status.strip()} {path}")
     if problems:
         return Gate("integridad", False, f"el rol {role} tocó el repo:\n" + "\n".join(problems))
     return Gate("integridad", True)

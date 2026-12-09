@@ -42,6 +42,43 @@ def _paths(cfg, root):
     return root / paths.get("runs", "runs"), root / paths.get("ledger", "ledger.csv")
 
 
+def _last_outcome(ledger, step_id):
+    """`outcome` de la última fila del ledger para el paso ("" si no hay ledger o no trae esa columna)."""
+    if not Path(ledger).is_file():
+        return ""
+    out = ""
+    with open(ledger, encoding="utf-8", newline="") as f:
+        for row in csv.DictReader(f):
+            if row.get("step") == step_id:
+                out = row.get("outcome") or ""
+    return out
+
+
+def _block_reason(runs, step_id):
+    """Último «bloqueado: ...» del log del paso, recortado ("" si no consta)."""
+    log = Path(runs) / step_id / "log.md"
+    if not log.is_file():
+        return ""
+    reason = ""
+    for line in log.read_text(encoding="utf-8").splitlines():
+        if " bloqueado: " in line:
+            reason = line.split(" bloqueado: ", 1)[1].strip()
+    return reason[:200]
+
+
+def _idle_reason(runs, ledger, pending, blocked):
+    """Por qué no hay paso en curso: pausa, bloqueo (con motivo), límite de uso o nada que lanzar."""
+    if (Path(runs) / "pause.flag").exists():
+        return "pausado (/resume para seguir)."
+    if blocked:
+        s = blocked[0]
+        reason = _block_reason(runs, s.id)
+        return f"{s.id} bloqueado" + (f": {reason}" if reason else "") + " (/retry para reintentar)."
+    if pending and _last_outcome(ledger, pending[0].id) == "usage_limit":
+        return f"límite de uso de Claude alcanzado; {pending[0].id} espera a que se levante."
+    return "no hay nada que lanzar ahora (el piloto no está corriendo o espera dependencias)."
+
+
 def status_text(st, cfg, root, now=None):
     """Fase, paso en curso, bloqueados y gasto de hoy."""
     now = now or datetime.now()
@@ -63,15 +100,20 @@ def status_text(st, cfg, root, now=None):
         extra = f", {skipped_here} saltado{'s' if skipped_here != 1 else ''}" if skipped_here else ""
         lines.append(f"Fase {phase}: {done}/{len(in_phase)} pasos hechos{extra}.")
         active = [s for s in steps if s.status in ACTIVE]
+        blocked = [s for s in steps if s.status in ("blocked", "failed")]
         if active:
             s = active[0]
+            why = ""
+            if s.stage == "approve":
+                why = " Esperando tu OK al plan (botón o «ok»; /revisar para pedir cambios)."
+            elif _last_outcome(ledger, s.id) == "usage_limit":
+                why = " Esperando a que se levante el límite de uso."
             lines.append(f"Paso en curso: {s.id} ({s.status}, etapa {s.stage or '-'}, "
-                         f"intentos {s.attempts}, ${s.cost:.2f}).")
+                         f"intentos {s.attempts}, ${s.cost:.2f}).{why}")
         else:
-            lines.append("Ningún paso en curso.")
-        blocked = [s.id for s in steps if s.status in ("blocked", "failed")]
+            lines.append(f"Ningún paso en curso: {_idle_reason(runs, ledger, pending, blocked)}")
         if blocked:
-            lines.append(f"Bloqueados: {', '.join(blocked)}.")
+            lines.append(f"Bloqueados: {', '.join(s.id for s in blocked)}.")
     skipped = [s.id for s in steps if s.status == "skipped"]
     if skipped:
         lines.append(f"Saltados: {', '.join(skipped)}.")

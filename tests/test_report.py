@@ -181,3 +181,40 @@ def test_reader_sends_the_summary_once_and_remembers_it(tmp_path):
     assert first and "Resumen" in first
     assert reader.summary_if_due(at(22, 0)) is None
     assert reader.summary_if_due(at(21, 1, day=5))
+
+
+# ---------- /status explica por qué no hay paso en curso ----------
+
+def test_status_text_says_waiting_for_ok(st, tmp_path):
+    st.set_status("F1-1", "planning")
+    st.set_stage("F1-1", "approve")
+    text = report.status_text(st, CFG, tmp_path, NOW)
+    assert "F1-1" in text and "Esperando tu OK" in text
+
+
+def test_status_text_says_why_nothing_is_running_when_blocked(st, tmp_path):
+    st.set_status("F1-1", "blocked")
+    d = tmp_path / "runs" / "F1-1"
+    d.mkdir(parents=True)
+    (d / "log.md").write_text("2026-12-04 10:00 etapa plan\n2026-12-04 10:01 bloqueado: el rol planner tocó el repo\n",
+                              encoding="utf-8", newline="\n")
+    text = report.status_text(st, CFG, tmp_path, NOW)
+    assert "Ningún paso en curso" in text and "bloqueado" in text and "F1-1" in text
+    assert "el rol planner tocó el repo" in text
+
+
+def test_status_text_says_paused_as_the_reason(st, tmp_path):
+    (tmp_path / "runs").mkdir()
+    (tmp_path / "runs" / "pause.flag").write_text("", encoding="utf-8")
+    text = report.status_text(st, CFG, tmp_path, NOW)
+    assert "Ningún paso en curso: pausado" in text
+
+
+def test_status_text_says_usage_limit(st, tmp_path):
+    st.set_status("F1-1", "running")
+    with open(tmp_path / "ledger.csv", "w", encoding="utf-8", newline="") as f:
+        w = csv.DictWriter(f, ["timestamp", "step", "role", "outcome", "cost_usd"])
+        w.writeheader()
+        w.writerow({"timestamp": "2026-12-04T15:00:00", "step": "F1-1", "role": "implementer",
+                    "outcome": "usage_limit", "cost_usd": "0"})
+    assert "límite de uso" in report.status_text(st, CFG, tmp_path, NOW)

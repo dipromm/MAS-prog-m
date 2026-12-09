@@ -98,7 +98,7 @@ class ScriptChannel(Channel):
     def __init__(self):
         self.notes, self.asked, self.approvals, self.manual_calls = [], [], [], []
         self.answers, self.approve_with, self.manual_with = [], [True], [True]
-        self.on_manual = None
+        self.on_manual, self.on_approve = None, None
         self.pumps, self.on_pump = 0, None
         self.decisions, self.decide_with = [], []  # decide: (paso, Question, minutos por defecto)
         self.stop, self.listens = False, False
@@ -124,6 +124,8 @@ class ScriptChannel(Channel):
 
     def approve(self, step_id, text):
         self.approvals.append((step_id, text))
+        if self.on_approve:
+            self.on_approve(len(self.approvals))
         return self.approve_with.pop(0) if len(self.approve_with) > 1 else self.approve_with[0]
 
     def wait_manual(self, step_id):
@@ -685,6 +687,27 @@ def test_reopen_sends_the_step_back_to_planning_with_the_comment(world):
     assert world.roles().count("planner") == 2
     assert "usa un diccionario" in world.calls()[3]["stdin"]
     assert "usa un diccionario" in (world.root / "runs" / "F1-1" / "log.md").read_text(encoding="utf-8")
+
+
+def test_reopen_during_approve_goes_back_to_plan_and_asks_ok_again(world):
+    world.classes = {"F1-1": "critical"}
+    loop = world.loop(THREE[:1])
+    # /revisar llega mientras el canal espera el OK: el canal sigue esperando y luego devuelve True (OK viejo)
+    world.channel.on_approve = lambda n: loop.reopen("F1-1", "usa un diccionario") if n == 1 else None
+    assert loop.run_step("F1-1") == "done"
+    assert world.roles() == ["planner", "planner", "implementer", "reviewer"]
+    assert len(world.channel.approvals) == 2  # vuelve a pedir OK con el plan nuevo
+    assert "usa un diccionario" in world.calls()[1]["stdin"]
+    assert "## Comprobación" in world.channel.approvals[1][1]
+
+
+def test_gate_fault_back_to_plan_with_implementer_changes_does_not_blame_planner(world):
+    impl = {"actions": [*IMPL_OK["actions"], write_action("{runs}/plan.md", PLAN_NO_CHECK)], "text": "hecho"}
+    world.scenario(implementer=[impl, IMPL_OK])
+    assert world.loop(THREE[:1]).run() == "done"
+    assert world.roles() == ["planner", "implementer", "planner", "implementer", "reviewer"]
+    assert not any("tocó el repo" in n for n in world.channel.notes)
+    assert (world.target / "mod_F1-1.py").exists()  # los cambios del implementador no se pierden
 
 
 def test_reopen_refuses_unknown_steps_and_merged_phases(world):
