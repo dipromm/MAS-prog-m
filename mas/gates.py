@@ -40,7 +40,13 @@ _ASSERT_RE = re.compile(r"\b(?:assert|assert_eq|assert_ne|debug_assert\w*)\b")
 _EXE_RE = re.compile(
     r"^(?:python3?|pytest|cargo|pip|maturin|engine-cli|ruff|npm|node|bash|sh|make|mas)\b")
 _CODE_RE = re.compile(r"`([^`\n]+)`")
-_FORBIDDEN_RE = re.compile(r"\bgit\s+(?:push|merge|rebase|reset|clean|tag)\b")
+# Lo que no puede ir en `## Comprobación`: git que publica o reescribe, red (gh, git fetch, curl, wget,
+# pip download) y git diff --exit-code (las puertas corren antes del commit del paso).
+_FORBIDDEN_RE = re.compile(
+    r"\bgit\s+(?:push|merge|rebase|reset|clean|tag|fetch)\b"
+    r"|\bgit\s+diff\b[^\n;&|]*--exit-code"
+    r"|(?:^|[\s;&|(])(?:gh|curl|wget)(?:\s|$)"
+    r"|\bpip3?\s+download\b")
 
 
 class GateError(RuntimeError):
@@ -274,7 +280,9 @@ def plan_fault(plan):
         return "la sección `## Comprobación` de plan.md no trae ningún comando"
     bad = [c for c in cmds if _FORBIDDEN_RE.search(c)]
     if bad:
-        return f"comando prohibido en `## Comprobación`: {bad[0]}"
+        return (f"comando prohibido en `## Comprobación`: {bad[0]}. Solo comandos locales y deterministas, sin "
+                "red (gh, git push/fetch, curl, wget, pip download) ni git diff --exit-code: las puertas corren "
+                "antes del commit del paso")
     return None
 
 

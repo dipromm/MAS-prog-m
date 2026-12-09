@@ -289,6 +289,24 @@ def test_run_done_forbidden_command_in_plan_is_a_planner_fault(tmp_path):
     assert not g.ok and g.fault == "planner" and "git push" in g.output
 
 
+@pytest.mark.parametrize("cmd", [
+    "gh run list", "gh pr checks 7", "git fetch origin", "git fetch", "git diff --exit-code schema/card.schema.json",
+    "git diff --stat --exit-code", "curl -s https://x.io", "wget https://x.io/a", "pip download torch",
+    "pytest -q && gh run watch", "git push origin x",
+])
+def test_plan_fault_rejects_network_and_pre_commit_commands(cmd):
+    fault = gates.plan_fault(f"## Comprobación\n```bash\n{cmd}\n```\n")
+    assert fault and "prohibido" in fault, cmd
+
+
+@pytest.mark.parametrize("cmd", [
+    "pytest -q", "cargo test --workspace", "git diff --stat", "python -c \"print('gh es un nombre')\"",
+    "python scripts/ghost.py", "pip install -e . --no-deps", "git status --short",
+])
+def test_plan_fault_allows_local_deterministic_commands(cmd):
+    assert gates.plan_fault(f"## Comprobación\n```bash\n{cmd}\n```\n") is None, cmd
+
+
 def test_run_done_falls_back_to_ficha_only_without_plan(tmp_path):
     g = gates.run_done(tmp_path, 'Sale `python -c "print(1)"`.', plan=None)
     assert g.ok and not g.skipped

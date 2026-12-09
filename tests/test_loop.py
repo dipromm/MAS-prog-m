@@ -314,6 +314,16 @@ def test_planner_without_comprobacion_is_replanned(world):
     assert world.state.get("F1-1").attempts == 1
 
 
+def test_plan_with_network_check_goes_back_to_planner_without_asking(world):
+    bad = PLAN_NO_CHECK + "## Comprobación\n```bash\ngh run list\n```\n"
+    world.scenario(planner=[{"actions": [write_action("{runs}/plan.md", bad)]}, PLANNER_OK])
+    assert world.loop(THREE[:1]).run() == "done"
+    assert world.roles() == ["planner", "planner", "implementer", "reviewer"]
+    assert "gh run list" in world.calls()[1]["stdin"]  # el motivo vuelve al planificador
+    assert world.state.get("F1-1").attempts == 1  # cuenta como intento
+    assert not world.channel.asked and not world.channel.decisions  # sin preguntar
+
+
 def test_planner_that_never_gets_it_right_blocks(world):
     world.scenario(planner=[{"actions": [write_action("{runs}/plan.md", PLAN_NO_CHECK)]}])
     assert world.loop(THREE[:1]).run() == "blocked"
