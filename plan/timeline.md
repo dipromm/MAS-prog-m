@@ -488,10 +488,11 @@ Reglas propias de esta fase, tomadas de los principios de managym: una sola auto
 - Resolver `self`, `you`, `opponent`, `each_opponent`, `t1`, `e1.result`, `event.object`, `attached`, `each` e `it`.
 - El `if` de un disparo se comprueba al disparar y al resolver; el de un efecto, al resolver; el `while` de una estática, siempre.
 - `for_each`, `optional` y `chooser`. Los disparos solo ven eventos ya ocurridos.
+- Las cartas se preparan una sola vez por proceso (validar, expandir palabras clave desde la biblioteca, referencias a índices) y las partidas las comparten sin copiarlas (`Arc` o similar); cada partida solo guarda su estado.
 
 **Ficheros.** `crates/engine/src/compile.rs`, `crates/engine/src/refs.rs`, `crates/engine/src/triggers.rs`.
 
-**Hecho cuando.** Los escenarios de Rabid Gnaw, Fecund Greenshell y Alania's Pathmaker están en verde.
+**Hecho cuando.** Los escenarios de Rabid Gnaw, Fecund Greenshell y Alania's Pathmaker están en verde. Un test o benchmark comprueba que crear una partida nueva no vuelve a preparar las cartas.
 
 **Depende de.** F3-7, F3-2.
 
