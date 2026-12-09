@@ -16,12 +16,13 @@ usuario lo fusione; el piloto nunca hace merge a main.
 """
 import json
 import re
+import time
 from datetime import datetime
 from pathlib import Path
 
 from mas import gates, policy, questions, security, timeline
 from mas.gitops import GitOpsError, phase_branch, step_branch
-from mas.runner import BudgetExceeded, RunnerError, RunnerTimeout
+from mas.runner import BudgetExceeded, RunnerError, RunnerNetworkError, RunnerTimeout
 
 DONE, BLOCKED, PAUSED = "done", "blocked", "paused"
 FINISHED = ("done", "skipped")  # un paso saltado cuenta como resuelto para lo que depende de él
@@ -104,8 +105,13 @@ def decisions_of(plan):
 
 
 class Loop:
-    def __init__(self, cfg, root, steps, classes, state, runner, ops, channel, allow_protected=None):
+    def __init__(self, cfg, root, steps, classes, state, runner, ops, channel, allow_protected=None,
+                 sleep=time.sleep):
         self.cfg, self.root, self.steps, self.classes = cfg, Path(root), steps, classes
+        self.sleep = sleep  # espera entre reintentos por red o sesión colgada
+        rc = cfg.get("runner", {})
+        self.transient_retries = rc.get("transient_retries", 3)
+        self.retry_wait_s = rc.get("retry_wait_s", 60)  # crece al doble en cada reintento
         self.allow = {k: list(v) for k, v in (allow_protected or {}).items()}  # rutas protegidas permitidas por paso
         self.state, self.runner, self.ops, self.channel = state, runner, ops, channel
         self.by_id = {s.id: s for s in steps}
@@ -188,13 +194,26 @@ class Loop:
         if remaining <= 0:
             self._block(step, f"presupuesto del paso agotado (${self.step_usd:.2f})")
         extra = {"allow_protected": self.allow[step.id]} if role == "implementer" and step.id in self.allow else {}
-        try:
-            res = self.runner.run(role, card, step.id, budget_usd=remaining, **extra)
-        except BudgetExceeded as e:
-            self.state.add_cost(step.id, e.cost)
-            self._block(step, f"presupuesto superado en {role}: {e}")
-        except (RunnerTimeout, RunnerError) as e:
-            return None, f"{role}: {e}"
+        retries = 0
+        while True:
+            try:
+                res = self.runner.run(role, card, step.id, budget_usd=remaining, **extra)
+                break
+            except BudgetExceeded as e:
+                self.state.add_cost(step.id, e.cost)
+                self._block(step, f"presupuesto superado en {role}: {e}")
+            except (RunnerTimeout, RunnerNetworkError) as e:
+                # Sin red o sin respuesta: se repite la etapa sin contar intento, con espera creciente.
+                kind = "sin respuesta" if isinstance(e, RunnerTimeout) else "fallo de red"
+                if retries >= self.transient_retries:
+                    self._block(step, f"{role}: {kind} tras {retries} reintentos ({e}). Revisa la conexión y usa /retry")
+                wait = self.retry_wait_s * 2 ** retries
+                retries += 1
+                self._note(step, f"{role}: {kind} ({e}); reintento {retries}/{self.transient_retries} en {wait} s, "
+                                 "no cuenta como intento")
+                self.sleep(wait)
+            except RunnerError as e:
+                return None, f"{role}: {e}"
         self.state.add_cost(step.id, res.cost)
         if not res.ok:
             return None, f"{role} no terminó ({res.subtype or 'sin resultado'}): {res.text[:200]}"

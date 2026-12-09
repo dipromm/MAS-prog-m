@@ -4,6 +4,7 @@ Guion: el fichero JSON de FAKE_CLAUDE_SCENARIO es una lista de pasos; cada
 llamada consume el siguiente (el último se repite). Cada paso es un dict:
   mode: ok | error | limit | sleep | garbage | fixture (salida real guardada)
         credit (saldo insuficiente) | credit_if_key (falla así solo si hay ANTHROPIC_API_KEY, si no va bien)
+        network (sin JSON, "Unable to connect ... ECONNRESET" por stderr)
         credit_stderr (como credit pero sin JSON, el aviso va por stderr) | leak (vuelca la clave en la salida)
   cost, turns, text, reset (texto tras el aviso de límite), subtype
 Cada llamada añade una línea JSON {argv, stdin} a FAKE_CLAUDE_LOG.
@@ -79,6 +80,9 @@ def main():
         return 1
     if mode == "leak":
         print("fallo con la clave " + os.environ.get("ANTHROPIC_API_KEY", ""))
+        return 1
+    if mode == "network":  # caída de red: sin JSON, el aviso va por stderr
+        print("API Error: Unable to connect to API (ECONNRESET)", file=sys.stderr)
         return 1
     if mode == "sleep":
         time.sleep(step.get("seconds", 60))

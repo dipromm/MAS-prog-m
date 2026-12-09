@@ -184,7 +184,7 @@ def world(tmp_path, monkeypatch, request):
         "gates": {"timeout_s": 120, "security": {"gitleaks": False, "cargo_audit": False, "pip_audit": False, "ignored_files": False}},
     }
     w = SimpleNamespace(tmp=tmp_path, target=target, remote=remote, root=root, cfg=cfg,
-                        gh=FakeGh(), channel=ScriptChannel(), sleeps=[], classes={})
+                        gh=FakeGh(), channel=ScriptChannel(), sleeps=[], retry_sleeps=[], classes={})
     w.gh.states = ["OPEN", "MERGED"]
     w.main_sha = git(target, "rev-parse", "main")
     w.state = State(tmp_path / "state.db")
@@ -204,7 +204,7 @@ def world(tmp_path, monkeypatch, request):
         timeline.sync_state(w.state, parsed)
         ops = GitOps(target, run=w.gh, sleep=w.sleeps.append, poll_s=1, appear_timeout_s=2)
         lp = Loop(cfg, root, parsed, w.classes, w.state, runner or make_runner(), ops, w.channel,
-                  allow_protected=allow)
+                  allow_protected=allow, sleep=w.retry_sleeps.append)
         w.channel.attach(lp)
         return lp
 
@@ -377,6 +377,35 @@ def test_revisar_during_a_manual_wait_cancels_it_without_blocking_or_marking_don
     assert loop.run() == "done"
     assert world.channel.manual_calls == ["F1-1", "F1-1"]  # volvió a esperar tras el /revisar
     assert world.roles() == []  # un paso manual no se planifica ni se implementa
+
+
+# ---------- caídas de red y sesiones colgadas: se reintenta la etapa sin gastar intentos ----------
+
+def test_network_failure_retries_the_stage_with_growing_waits_without_using_attempts(world):
+    world.cfg["runner"].update({"retry_wait_s": 10, "transient_retries": 3})
+    world.scenario(implementer=[{"mode": "network"}, {"mode": "network"}, IMPL_OK])
+    assert world.loop(THREE[:1]).run() == "done"
+    assert world.roles() == ["planner", "implementer", "implementer", "implementer", "reviewer"]
+    assert world.retry_sleeps == [10, 20]  # espera creciente
+    assert world.state.get("F1-1").attempts == 0  # no cuenta como intento
+
+
+def test_stalled_session_is_cut_and_retried_without_using_attempts(world):
+    world.cfg["runner"].update({"timeout_s": 1, "retry_wait_s": 5, "transient_retries": 3})
+    world.scenario(implementer=[{"mode": "sleep", "seconds": 20}, IMPL_OK])
+    assert world.loop(THREE[:1]).run() == "done"
+    assert world.roles().count("implementer") == 2 and world.retry_sleeps == [5]
+    assert world.state.get("F1-1").attempts == 0
+
+
+def test_network_failures_beyond_the_retries_block_and_notify(world):
+    world.cfg["runner"].update({"retry_wait_s": 1, "transient_retries": 3})
+    world.scenario(implementer=[{"mode": "network"}])
+    assert world.loop(THREE[:1]).run() == "blocked"
+    assert world.roles().count("implementer") == 4  # la 1.ª y 3 reintentos
+    assert world.retry_sleeps == [1, 2, 4]
+    assert world.state.get("F1-1").status == "blocked" and world.state.get("F1-1").attempts == 0
+    assert any("bloqueado" in n and "red" in n.lower() for n in world.channel.notes)
 
 
 def test_pausing_from_the_question_blocks_without_implementing(world):

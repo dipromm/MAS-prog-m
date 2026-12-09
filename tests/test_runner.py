@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from mas.runner import BudgetExceeded, Runner, RunnerError, RunnerTimeout, parse_reset
+from mas.runner import BudgetExceeded, Runner, RunnerError, RunnerNetworkError, RunnerTimeout, parse_reset
 
 FAKE = Path(__file__).parent / "fake_claude.py"
 
@@ -158,6 +158,23 @@ def test_garbage_output_is_error(env):
     env.scenario({"mode": "garbage"})
     with pytest.raises(RunnerError, match="JSON"):
         env.make().run("implementer", "x", step="F1-1")
+
+
+def test_network_failure_is_a_retryable_error_and_is_logged(env):
+    env.scenario({"mode": "network"})
+    with pytest.raises(RunnerNetworkError):
+        env.make().run("implementer", "x", step="F1-1")
+    assert env.ledger()[0]["outcome"] == "network"
+
+
+def test_network_error_inside_json_result_is_also_network(env):
+    env.scenario({"mode": "error", "text": "API Error: fetch failed (ETIMEDOUT)"})
+    with pytest.raises(RunnerNetworkError):
+        env.make().run("implementer", "x", step="F1-1")
+
+
+def test_timeout_and_network_errors_are_runner_errors():
+    assert issubclass(RunnerTimeout, RunnerError) and issubclass(RunnerNetworkError, RunnerError)
 
 
 def test_unknown_role_and_missing_prompt(env):

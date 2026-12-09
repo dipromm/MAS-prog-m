@@ -24,6 +24,11 @@ LEDGER_FIELDS = [
 ]
 CREDIT_PATTERNS = ("Credit balance is too low", "credit balance", "insufficient credit", "out of credits")
 CREDIT_NOTICE = "Créditos de API agotados; sigo con la suscripción"
+# Caída de red o del servicio: la sesión no llegó a hacer su trabajo, se puede repetir sin culpar al agente.
+_NETWORK_RE = re.compile(
+    r"ECONNRESET|ECONNREFUSED|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|EPIPE|fetch failed|socket hang up|"
+    r"unable to connect|connection (?:error|reset|refused|timed out|closed)|network (?:error|is unreachable)|"
+    r"overloaded_error|API Error: 5\d\d", re.I)
 _LIMIT_RE = re.compile(r"usage limit|limit reached|hit your limit|rate.?limit", re.I)
 _EPOCH_RE = re.compile(r"\|\s*(\d{9,11})\b")
 _CLOCK_RE = re.compile(
@@ -36,6 +41,10 @@ class RunnerError(Exception):
 
 class RunnerTimeout(RunnerError):
     pass
+
+
+class RunnerNetworkError(RunnerError):
+    """La llamada a claude falló por la red o por el servicio (no por el trabajo del agente)."""
 
 
 class _CreditOut:
@@ -218,6 +227,10 @@ class Runner:
             if _LIMIT_RE.search(f"{out}\n{err}") and proc.returncode != 0:
                 self._log(step, role, model, "usage_limit", duration_s=elapsed, paid_with=paid)
                 return self._reset_time(f"{out}\n{err}")
+            if _NETWORK_RE.search(out + " " + err):
+                self._log(step, role, model, "network", duration_s=elapsed, paid_with=paid)
+                raise RunnerNetworkError(self._scrub(
+                    f"fallo de red (código {proc.returncode}): {(err or out).strip()[:300]}")) from None
             self._log(step, role, model, "error", duration_s=elapsed, paid_with=paid)
             raise RunnerError(self._scrub(
                 f"salida sin JSON válido (código {proc.returncode}): {(out or err)[:300]}"
@@ -235,6 +248,9 @@ class Runner:
         if failed and _LIMIT_RE.search(text):
             self._log(step, role, model, "usage_limit", **row)
             return self._reset_time(text)
+        if failed and _NETWORK_RE.search(text):
+            self._log(step, role, model, "network", **row)
+            raise RunnerNetworkError(self._scrub(f"fallo de red: {text.strip()[:300]}"))
         if subtype == "error_max_budget_usd" or cost > budget:
             self._log(step, role, model, "budget", **row)
             raise BudgetExceeded(cost, budget)
