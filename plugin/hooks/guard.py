@@ -14,6 +14,7 @@ BLOCKED_SUBCOMMANDS = {"push", "merge", "rebase", "tag", "clean"}
 SHELLS = {"bash", "sh", "zsh", "dash", "cmd", "powershell", "pwsh"}
 WRAPPERS = {"sudo", "command", "env", "exec", "nohup", "time"}
 GIT_OPTS_WITH_VALUE = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path"}
+ENV_FILE = re.compile(r"^\.env(?:$|[._-])")  # .env, .env.local, .env-prod; no .environ ni .envrc
 ENV_OK = re.compile(r"^\.env\.(example|sample|template|dist)$")
 SPLIT = re.compile(r"&&|\|\||[;|&\n]")
 SUBST = re.compile(r"\$\(([^()]*)\)|`([^`]*)`")
@@ -60,7 +61,7 @@ def _env_reason(tokens):
             name = _basename(SHORT_OPT.sub("", part))
             glob = any(c in name for c in "*?") and (name.startswith(".e") or name.endswith(".env")) \
                 and fnmatch(".env", name)
-            if glob or name.startswith(".env") and not ENV_OK.match(name):
+            if glob or ENV_FILE.match(name) and not ENV_OK.match(name):
                 return "leer .env está prohibido"
     return None
 
