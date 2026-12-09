@@ -224,8 +224,8 @@ def world(tmp_path, monkeypatch, request):
         log = tmp_path / "log.jsonl"
         return [json.loads(l) for l in log.read_text(encoding="utf-8").splitlines()] if log.exists() else []
 
-    def roles():
-        return [c["env"]["MAS_ROLE"] for c in calls()]
+    def roles():  # las sesiones de lecciones al cerrar la fase se cuentan aparte (test_closing_a_phase...)
+        return [c["env"]["MAS_ROLE"] for c in calls() if "Resumen de la fase" not in c["stdin"]]
 
     def gh_calls(*prefix):
         return [c for c in w.gh.calls if c[0] == "gh" and c[1:1 + len(prefix)] == list(prefix)]
@@ -281,7 +281,7 @@ def test_phase_of_three_steps_reaches_the_pr(world):
     assert git(world.target, "rev-parse", "main") == world.main_sha
     assert git(world.remote, "rev-parse", "main") == world.main_sha
     assert any("F1" in n and "PR" in n for n in world.channel.notes)
-    assert {r["role"] for r in ledger_rows(world)} == {"planner", "implementer", "reviewer"}
+    assert {r["role"] for r in ledger_rows(world)} == {"planner", "implementer", "reviewer", "summarizer"}  # + lecciones
 
 
 def test_phase_waits_for_the_user_to_merge(world):
@@ -527,7 +527,7 @@ def test_rejected_plan_blocks_before_implementing(world):
     world.classes = {"F1-1": "critical"}
     world.channel.approve_with = [False]
     assert world.loop(THREE[:1]).run() == "blocked"
-    assert world.roles() == ["planner"]
+    assert world.roles() == ["planner", "plan-reviewer"]
 
 
 def test_manual_step_is_notified_and_waited_not_skipped(world):
@@ -788,9 +788,9 @@ def test_reopen_during_approve_goes_back_to_plan_and_asks_ok_again(world):
     # /revisar llega mientras el canal espera el OK: el canal sigue esperando y luego devuelve True (OK viejo)
     world.channel.on_approve = lambda n: loop.reopen("F1-1", "usa un diccionario") if n == 1 else None
     assert loop.run_step("F1-1") == "done"
-    assert world.roles() == ["planner", "planner", "implementer", "reviewer"]
+    assert world.roles() == ["planner", "plan-reviewer", "planner", "plan-reviewer", "implementer", "reviewer"]
     assert len(world.channel.approvals) == 2  # vuelve a pedir OK con el plan nuevo
-    assert "usa un diccionario" in world.calls()[1]["stdin"]
+    assert "usa un diccionario" in world.calls()[2]["stdin"]
     assert "## Comprobación" in world.channel.approvals[1][1]
 
 
@@ -875,7 +875,7 @@ def test_cost_is_stored_per_step(world):
     world.scenario(planner=[{**PLANNER_OK, "cost": 0.5}], implementer=[{**IMPL_OK, "cost": 1.0}],
                    reviewer=[{**REVIEW_OK, "cost": 0.25}])
     assert world.loop(THREE[:1]).run() == "done"
-    assert world.state.get("F1-1").cost == pytest.approx(1.75)
+    assert world.state.get("F1-1").cost == pytest.approx(2.0)  # 1.75 del paso + 0.25 del resumidor de lecciones
 
 
 def test_phase_budget_stops_the_run(world):
@@ -1085,7 +1085,7 @@ def test_step_log_records_stages_and_failures(world):
     text = (world.root / "runs" / "F1-1" / "log.md").read_text(encoding="utf-8")
     for stage in ("plan", "implement", "gates", "commit", "review", "ci", "finish"):
         assert f"etapa {stage}" in text
-    assert "intento fallido" in text and "error_max_turns" in text and "hecho" in text.splitlines()[-1]
+    assert "intento fallido" in text and "error_max_turns" in text and "hecho" in text.splitlines()[-2]
 
 
 def test_step_log_records_the_block_and_review(world):
@@ -1283,7 +1283,7 @@ def test_allow_protected_makes_the_step_critical_and_asks_for_the_plan_ok(world)
 def test_allow_protected_with_a_rejected_plan_blocks(world):
     world.channel.approve_with = [False]
     assert world.loop(THREE[:1], allow={"F1-1": ["data/"]}).run() == "blocked"
-    assert world.roles() == ["planner"]
+    assert world.roles() == ["planner", "plan-reviewer"]  # con excepciones el paso es critical
 
 
 def test_allowance_reaches_only_the_implementer_session_and_is_told_to_the_agents(world):

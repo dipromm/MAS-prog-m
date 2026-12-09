@@ -71,4 +71,5 @@ def test_real_doc(tmp_path):
     written = ref.split_docs(PLAN_DIR, tmp_path / "ref")
     names = {p.name for p in (tmp_path / "ref" / "plan-maximo-rendimiento").iterdir()}
     assert "arquitectura.md" in names and "hardware.md" in names
-    assert len(written) == len(names) >= 10
+    others = [w for w in written if "plan-maximo-rendimiento" not in str(w)]  # otros documentos de plan/ (esquema v2)
+    assert len(written) - len(others) == len(names) >= 10 and others
